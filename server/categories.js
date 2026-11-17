@@ -1,0 +1,85 @@
+// Default chart of categories seeded for every new business.
+// type decides where a category lands: Profit & Loss (income, cogs, expense,
+// other_income, other_expense) or Balance Sheet (asset, liability, equity, transfer).
+
+export const TYPE_LABELS = {
+  income: 'Income',
+  cogs: 'Cost of Goods Sold',
+  expense: 'Expenses',
+  other_income: 'Other Income',
+  other_expense: 'Other Expenses',
+  asset: 'Assets',
+  liability: 'Liabilities',
+  equity: 'Equity',
+  transfer: 'Transfers',
+};
+export const PNL_TYPES = ['income', 'cogs', 'expense', 'other_income', 'other_expense'];
+
+export const DEFAULT_CATEGORIES = [
+  { type: 'income', key: 'income', name: 'Income', desc: 'Money earned from customers for products or services', children: [
+    { key: 'sales', name: 'Sales', desc: 'Payments received from customers' },
+    { key: 'services', name: 'Service Income', desc: 'Fees earned for services performed' },
+    { key: 'refunds_given', name: 'Refunds & Returns', desc: 'Money returned to customers (reduces income)' },
+  ] },
+  { type: 'cogs', key: 'cogs', name: 'Cost of Goods Sold', desc: 'Direct costs of delivering what you sell', children: [
+    { key: 'cogs_labor', name: 'Direct Labor', desc: 'Labor directly tied to producing goods or services' },
+    { key: 'cogs_materials', name: 'Materials & Inventory', desc: 'Products and materials purchased for resale or production' },
+    { key: 'cogs_subs', name: 'Subcontractors', desc: 'Outside companies paid to fulfil customer work' },
+    { key: 'cogs_processing', name: 'Merchant & Processing Fees', desc: 'Card processing and payment platform fees' },
+    { key: 'cogs_shipping', name: 'Shipping & Delivery', desc: 'Freight and delivery of customer orders' },
+  ] },
+  { type: 'expense', key: 'advertising', name: 'Advertising & Marketing', desc: 'Advertising, marketing and promotion' },
+  { type: 'expense', key: 'auto', name: 'Auto & Vehicle', desc: 'Operating costs of business vehicles', children: [
+    { key: 'fuel', name: 'Fuel', desc: 'Gasoline and charging' },
+    { key: 'parking', name: 'Parking & Tolls', desc: 'Parking fees and tolls' },
+    { key: 'auto_repair', name: 'Auto Repairs & Towing', desc: 'Vehicle repairs, maintenance and towing' },
+    { key: 'auto_payment', name: 'Auto Payment', desc: 'Business vehicle lease payments' },
+  ] },
+  { type: 'expense', key: 'bank_fees', name: 'Bank Fees', desc: 'Monthly service fees, wire fees and other bank charges' },
+  { type: 'expense', key: 'office', name: 'Business Office', desc: 'Expenses related to your business office', children: [
+    { key: 'rent', name: 'Rent & Lease', desc: 'Office, storefront or coworking space' },
+    { key: 'utilities', name: 'Utilities', desc: 'Electric, water, gas and trash' },
+  ] },
+  { type: 'expense', key: 'charity', name: 'Charitable Contributions', desc: 'Donations to qualified nonprofit organizations' },
+  { type: 'expense', key: 'communications', name: 'Communications', desc: 'Business phone, internet and other communication costs' },
+  { type: 'expense', key: 'contractors', name: 'Contractors', desc: 'Independent contractors paid for services (1099)' },
+  { type: 'expense', key: 'education', name: 'Education & Training', desc: 'Courses, certifications and training' },
+  { type: 'expense', key: 'insurance', name: 'Insurance', desc: 'Business insurance premiums' },
+  { type: 'expense', key: 'licenses', name: 'Licenses & Permits', desc: 'State filings, business licenses and permits' },
+  { type: 'expense', key: 'meals', name: 'Meals', desc: 'Business meals with clients or while traveling' },
+  { type: 'expense', key: 'payroll', name: 'Payroll', desc: 'Employee compensation and related costs', children: [
+    { key: 'wages', name: 'Salaries & Wages', desc: 'Gross pay to employees and officers' },
+    { key: 'payroll_taxes', name: 'Payroll Taxes', desc: 'Employer payroll taxes' },
+    { key: 'benefits', name: 'Employee Benefits', desc: 'Health insurance, retirement and other benefits' },
+  ] },
+  { type: 'expense', key: 'professional', name: 'Professional Services', desc: 'Outside professional help', children: [
+    { key: 'accounting', name: 'Accounting & Tax', desc: 'Bookkeeping, accounting and tax preparation' },
+    { key: 'legal', name: 'Legal', desc: 'Attorneys and legal filings' },
+  ] },
+  { type: 'expense', key: 'repairs', name: 'Repairs & Maintenance', desc: 'Repairs and upkeep of business property and equipment' },
+  { type: 'expense', key: 'software', name: 'Software & Subscriptions', desc: 'Software, apps and online subscriptions' },
+  { type: 'expense', key: 'supplies', name: 'Supplies & Equipment', desc: 'Office supplies and small equipment' },
+  { type: 'expense', key: 'taxes', name: 'Taxes', desc: 'Business taxes paid (not payroll)' },
+  { type: 'expense', key: 'travel', name: 'Travel', desc: 'Airfare, lodging, rides and other business travel' },
+  { type: 'other_income', key: 'interest_income', name: 'Interest Income', desc: 'Interest earned on bank balances' },
+  { type: 'other_income', key: 'other_income', name: 'Other Income', desc: 'Income outside normal operations' },
+  { type: 'other_expense', key: 'interest_expense', name: 'Interest Expense', desc: 'Interest paid on loans and credit cards' },
+  { type: 'other_expense', key: 'depreciation', name: 'Depreciation', desc: 'Depreciation of fixed assets (journal entries)' },
+  { type: 'other_expense', key: 'penalties', name: 'Penalties & Fines', desc: 'Non-deductible penalties and fines' },
+  { type: 'asset', key: 'fixed_assets', name: 'Fixed Assets', desc: 'Long-term resources owned by the business', children: [
+    { key: 'computers', name: 'Computers', desc: 'Laptops, desktops and related technology' },
+    { key: 'furniture', name: 'Furniture & Fixtures', desc: 'Desks, chairs and shelving' },
+    { key: 'machinery', name: 'Machinery & Equipment', desc: 'Tools, machines and other equipment' },
+    { key: 'vehicles', name: 'Vehicles', desc: 'Cars, trucks or vans owned by the business' },
+  ] },
+  { type: 'asset', key: 'security_deposits', name: 'Security Deposits', desc: 'Refundable deposits paid by the business' },
+  { type: 'asset', key: 'due_from', name: 'Loans to Others', desc: 'Money lent by the business that is expected back' },
+  { type: 'liability', key: 'cc_payment', name: 'Credit Card Payments', desc: 'Payments to credit cards that are not imported into these books' },
+  { type: 'liability', key: 'loans', name: 'Loans', desc: 'Loan proceeds received and principal repaid' },
+  { type: 'liability', key: 'intercompany', name: 'Due to / from Related Entities', desc: 'Money moved between this business and affiliated companies' },
+  { type: 'liability', key: 'sales_tax', name: 'Sales Tax Payable', desc: 'Sales tax collected and remitted' },
+  { type: 'equity', key: 'owner_contrib', name: 'Owner Contributions', desc: 'Cash or assets the owner put into the business' },
+  { type: 'equity', key: 'owner_draw', name: 'Owner Distributions', desc: 'Money taken out by the owner, including personal spending from the business account' },
+  { type: 'equity', key: 'opening_equity', name: 'Opening Balance Equity', desc: 'Balances that existed before the first imported statement', system: true },
+  { type: 'transfer', key: 'transfer', name: 'Transfers', desc: 'Money moved between accounts that belong to this business' },
+];

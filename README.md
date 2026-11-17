@@ -1,0 +1,250 @@
+# Cuadra Books
+
+Private bookkeeping for several businesses, running on your own computer. Drop in bank
+statements, answer the review queue, and read a Profit & Loss, Balance Sheet and cash
+flow you can hand to an accountant. No account and no cloud: the books never leave this
+computer, unless you switch on the optional AI assistant with your own Claude API key.
+
+## Open it
+
+For a fresh checkout, install dependencies and start the app:
+
+```bash
+npm ci
+npm start
+```
+
+Open http://localhost:4780. On macOS, run `scripts/make-app.sh` to create
+**Cuadra Books.app**, then double-click it (or drag it to the Dock). The launcher
+starts the app if needed and opens it in your browser. Each checkout starts with
+empty books; statement files, business data and API settings are kept locally and
+are excluded from this repository.
+
+Other ways:
+
+```bash
+npm start                         # run in a terminal and see the log
+scripts/autostart.sh install      # optional: start at login and keep it running
+```
+
+Requires Node 22.13 or newer. The app listens only on this machine (127.0.0.1).
+If the folder is moved or Node is reinstalled, rebuild the launcher with `scripts/make-app.sh`.
+
+## Daily use
+
+1. **Documents** — upload the month's statements (PDF or CSV, several at once). Check
+   the result for each file; failures and warnings remain visible after uploading.
+   Bank checks verify extraction, not the purpose of each payment.
+2. **Review** — by default every imported transaction goes through four steps: transfers
+   and owner money, refunds, money in, then money out. Confirm the suggested category
+   or pick another. With "Remember my answers" on, later imports suggest that category
+   while still awaiting confirmation when "Review every imported transaction" is on.
+   Existing automatic matches can be added with "Include automatic matches in review".
+   Decisions already made by hand and closed periods are preserved.
+3. **Reports** — Profit & Loss, Balance Sheet, Insights (cash flow). Print / PDF, CSV, or
+   **Excel**: one workbook with both statements, every transaction, payee totals and
+   the list of bank statements behind the numbers.
+
+The **Overview** page says whether the books can be trusted today: what still needs
+review, which months have no statement, whether every statement matched the bank, and
+when the last backup was made.
+
+## AI assistant
+
+The round button at the bottom right opens a chat with an assistant that knows the books
+of the business on screen. Ask in plain words ("how did we do this quarter?", "who did we
+pay more than $600?"), or tell it what to do ("put every Uber trip under Travel, always",
+"rename AMZN Mktp to Amazon", "split the loan payment into principal and interest"). It
+can do nearly everything the screens can: categorize, mark as reviewed, split, add
+transactions and journal entries, manage categories, rules, payees and accounts, close
+the books, and open the right page next to the chat. `Cmd K` opens and closes it.
+
+**Turning it on.** It runs on Claude and needs an API key from your own Anthropic account
+(console.anthropic.com → API keys). Paste the key in the chat panel or in
+**Settings → AI assistant**. The same card tests the connection, replaces or removes the
+key, and chooses the model: Claude Fable 5.2 by default, or Claude Opus 5.5 at about half
+the cost. You pay Anthropic for what you use; there is no other charge.
+
+**What leaves this computer.** While the assistant is off, nothing does. While it is on,
+your messages and whatever the assistant looks up to answer them (transactions, payees,
+totals, category and account names) are sent to Anthropic's Claude API over an encrypted
+connection. Statement files are never sent. The key is kept in `data/assistant.json`,
+readable only by your user, outside the database: it is not in backups or in "Download
+everything", and the app never shows it again.
+
+**Safeguards.**
+
+- Deletions, closing or reopening the books, and changes that sweep more than 100
+  transactions stop and wait for your yes in the chat.
+- Before the assistant's first change in a turn, the whole database is backed up.
+  **Undo** in the chat takes that turn back with one click, as long as nothing else has
+  changed the books since. Later, the same backup is in Settings → Backups ("Before the
+  assistant made changes").
+- Everything it changes appears in **Activity** with an "AI" tag.
+- Closed periods stay closed for it, and it only ever sees the business that is open.
+- It cannot upload statements, add or delete a business, restore a backup, see or change
+  the API key, or quit the app.
+
+It is a bookkeeping helper, not a tax advisor: it can be wrong, so check the numbers that
+matter against the reports.
+
+## What it does
+
+- **Businesses**: the switcher at the top left. Each has its own accounts, categories,
+  rules, payees and reports.
+- **Statements**: Chase checking PDFs are read with a dedicated parser and checked to the
+  cent against the statement itself (beginning + activity = ending, each section total,
+  transaction count, every daily ending balance). CSV exports from any bank are verified
+  when they carry a running balance column; a CSV with a `Category` column keeps those
+  categories but still sends them to Review (useful when moving from another
+  bookkeeping tool). Card exports that list purchases as positive amounts can be
+  reversed on upload. PDFs from other banks and credit card PDFs are read on a
+  best-effort basis and marked "Not verified" unless the balances tie out; rows that
+  cannot be read are reported, never dropped silently. Scanned PDFs are refused: there
+  is no OCR.
+- **Categorization**: the business's rules first (top rule wins), then cautious built-in
+  matches. Anything uncertain is flagged for review instead of being guessed silently.
+  Categories you set by hand are never overwritten.
+- **Splits**: one bank line can be divided between categories (loan principal and
+  interest, a deposit net of fees).
+- **Manual transactions and journal entries** for what the bank never shows.
+- **Payees**: totals received and paid per payee (with a "$600+ paid" filter for 1099
+  time), and renaming/merging so one company has one name. Renames are remembered for
+  future statements.
+- **Closing the books**: lock everything up to a date once it has been reported.
+- **Activity**: a log of imports, category changes and other edits.
+
+## Your data and backups
+
+Everything lives in the `data` folder: `cuadra.db` (all businesses) and `uploads/`
+(the original statement files). The folder is git-ignored on purpose.
+
+Backups are automatic: when the app starts, every few hours while you work, before
+anything is deleted, before a restore and before an app update. They are kept in
+`data/backups` and can be restored from **Settings → Backups**. That protects against
+mistakes, not against losing the computer: use **Download everything (.zip)** now and
+then and keep the file on another drive or cloud folder. Time Machine also covers the
+`data` folder.
+
+To restore a downloaded zip by hand: quit the app, replace `data/cuadra.db` with the one
+in the zip, put its `uploads` folder next to it, and start the app again.
+
+## Accounting conventions
+
+- Cash basis. Amounts are stored as integer cents; positive means money into the account.
+- Uncategorized money still appears in the P&L (as "Uncategorized Income/Expense") so
+  nothing is hidden, and the Balance Sheet always shows whether
+  Assets = Liabilities + Equity.
+- A transfer to an account that is not in the books is not an expense. It is flagged so
+  someone decides what it is: owner draw, an affiliated company, savings.
+- An account's opening balance is the beginning balance of its earliest statement (the
+  balance at the start of that day) and appears as "Opening Balance Equity". Activity
+  dated before that day is backed out of it, so the balance always matches the bank.
+- Retained Earnings = net income of prior calendar years; Net Income = the current year.
+- Credit card and loan accounts are liabilities; a balance owed is negative.
+
+## What it does not do
+
+No bank connection (statements are uploaded), no invoicing, payroll, bill pay or sales
+tax filing, no multi-user access, and it does not prepare tax returns. Reports are
+working papers: have a tax professional review them before filing. The AI assistant is
+optional; everything else works without it and without the internet.
+
+## For developers
+
+```bash
+npm install       # once: pdf.js and the Anthropic SDK
+npm test          # parsers + a full end-to-end run against a throwaway server and data folder
+node server/index.js --port 4790 --data /tmp/some-folder   # a second, separate instance
+```
+
+- `server/` — `index.js` (HTTP API and static files), `db.js` (schema and migrations:
+  never edit a shipped migration, append a new one), `import.js`, `categorize.js`,
+  `reports.js`, `backup.js`, `xlsx.js`, `parsers/`, and the assistant: `assistant.js`
+  (conversation loop and routes), `assistant-tools.js`, `assistant-prompt.js`,
+  `assistant-config.js`.
+- `public/` — the interface (Preact + htm, no build step): `app.js`, `lib.js`,
+  `pages-*.js`, `reports.js`, `assistant.js`, `styles.css`.
+- The assistant, in short. A tool is one entry in `TOOLS` in `server/assistant-tools.js`:
+  a description, a JSON schema, and a `run` that calls the app's own API routes through
+  `c.api`, so validation, closed periods and the activity log apply to it like to a
+  person. Give it a `confirm` function if the user must say yes first. Three things must
+  hold or Claude rejects the conversation: the instructions (`SYSTEM`) and the tool list
+  are identical on every request (no dates or names in them: those go in the
+  `<app_context>` block of the user's message); the saved conversation is only ever
+  appended to and replayed exactly, thinking blocks included; and every tool request gets
+  exactly one result. When instructions or tools change, saved conversations notice (a
+  fingerprint) and continue without their old thinking blocks.
+- `tests/assistant.test.js` drives all of this against `tests/mock-anthropic.js`, a
+  stand-in for the Claude API: no key, no internet. `CUADRA_AI_BASE_URL` points the app
+  at it and `CUADRA_AI_KEY` supplies a key without the Settings page; the app ignores the
+  `ANTHROPIC_*` variables other tools use, on purpose. The answer effort (`"effort":
+  "low" | "medium" | "high"`, default medium) can be set by hand in `data/assistant.json`.
+- Adding a bank: write a parser like `server/parsers/chase.js` that turns positioned
+  text lines (`server/pdftext.js`) into transactions plus reconciliation checks, and
+  register its detector in `parseFile` in `server/import.js`. Test it with made-up
+  statements like the ones in `tests/parsers.test.js`; never commit real statements.
+- When `cleanDescription` learns new formats, bump `CLEANER_VERSION` in
+  `server/import.js` so existing books pick up the better payee names at next start.
+- Customer-specific setup scripts (`scripts/setup-*.js`) and the built `.app` are
+  git-ignored: they contain real names and absolute paths.
+
+## Handoff notes
+
+**2026-11-17, version 1.1.0** (built with Claude Code)
+
+- Added the AI assistant: chat bubble and panel, 38 tools over the existing API,
+  confirmation step, backup and one-click undo per turn, "AI" tag in Activity, saved
+  conversations (schema 4), key and model management in Settings.
+- Claude API choices: official SDK (`@anthropic-ai/sdk`), `claude-fable-5-2`, adaptive
+  thinking shown as a status line, effort medium, prompt caching, streaming, and
+  server-side fallback (`fallbacks: "default"`) so a request a safety filter declines is
+  retried by Anthropic on another model. If Anthropic rejects a request outright, it is
+  tried again in plainer forms (without the beta features, then without anything
+  optional) before the user sees an error; a rate limit is answered with a smaller
+  `max_tokens` (16000, then 8000, then 4000), since new accounts have small output
+  allowances; outages are retried twice. The server log says when any of this happens.
+- Verified: `npm test` (83 tests, 39 of them for the assistant, against the stand-in
+  API); the chat, confirmations, undo, history, key add/replace/remove and the docked,
+  floating and phone layouts exercised in a browser on made-up books; the upgrade to
+  schema 4 rehearsed on a snapshot of the real books with identical report totals.
+- An independent review of the assistant found nine defects. The serious ones: tool
+  input could carry fields through an object's prototype that no check looked at, and an
+  id spliced into a route address could then walk to another business; filters that
+  narrowed nothing ("account 0", a blank search) selected every transaction; changes
+  made before an unanswered question were not recorded for undo; a restart could make
+  undo restore over someone's later work. All nine are fixed and pinned by tests in
+  `tests/assistant.test.js` and `tests/assistant-restart.test.js`; the tests were
+  checked to fail with the fixes removed.
+- Verified against the real Claude API (2026-11-17, `claude-fable-5-2`), on made-up
+  books in a separate copy of the app that used the key saved in the real one: the key
+  check, a question answered from a report, a follow-up in Spanish in the same
+  conversation (so the saved thinking blocks replayed cleanly), a change with a
+  remembered payee, its undo, a deletion that asked first and was declined, and opening
+  a page. The full request was accepted as sent: no plainer form, no smaller answer
+  size, nothing in the server log. Six turns took 22,330 tokens of cache writes, 173,821
+  of cache reads, 32 of other input and 2,365 of output, and 6 to 7 seconds each.
+- Not verified: the assistant on the real books (only the owner has used it there);
+  long working sessions such as clearing a whole review queue; accounts with low rate
+  limits (that path is tested against the stand-in API only).
+
+**2026-11-16, version 1.0.0** (built with Claude Code)
+
+- Added since the first draft: schema migrations, automatic backups and restore,
+  Overview, Review queue, splits, manual transactions, payees with rename/merge,
+  closing the books, activity log, Excel workbook, Mac launcher, narrow-window layouts,
+  in-app dialogs, keyboard navigation, 44 automated tests.
+- Verified: `npm test`; 15 real Chase statements from two accounts reconcile with the
+  reader (the second set was only parsed, never imported); upgrade of the existing books
+  from the unversioned schema with identical report totals before and after; every page
+  at 1440, 800 and 375 px; review, split, rename, manual add, close/reopen, backup,
+  restore and drag-and-drop upload exercised in the browser on a copy of the books;
+  printed P&L and Balance Sheet; the Excel file opens in Quick Look and passes zip and
+  XML validation.
+- An independent review of the server code found nine defects (generic PDF and CSV
+  readers, opening balances with earlier activity, ways around a closed period, rules
+  after a payee rename, backup rotation). All nine are fixed and pinned by tests in
+  `tests/parsers.test.js` and `tests/books.test.js`.
+- Not verified: PDFs from banks other than Chase and credit card statements (the
+  generic reader is tested with made-up statements only, no real samples), the workbook
+  inside Microsoft Excel itself, `scripts/autostart.sh` (written, not installed).

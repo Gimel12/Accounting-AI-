@@ -1,0 +1,13 @@
+node_modules/
+data/
+.DS_Store
+# Built locally by scripts/make-app.sh (contains absolute paths)
+*.app/
+# One-off setup scripts name real customers and payees: keep them out of the repository
+scripts/setup-*.js
+
+# Local credentials and runtime artifacts
+.env
+.env.*
+!.env.example
+*.log
