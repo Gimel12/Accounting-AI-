@@ -229,7 +229,7 @@ test('downloading a backup leaves the backups alone, and other sites cannot call
   const z = await s.call('/backups/download'); assert.equal(z.status, 200); assert.equal(z.data.subarray(0, 2).toString(), 'PK');
   await s.call('/backups/download');
   assert.deepEqual((await s.call('/backups')).data.backups.map((x) => x.name), before);
-  const raw = (headers, path = '/api/businesses') => new Promise((resolve) => { request({ host: '127.0.0.1', port: s.port, path, headers: { Host: `localhost:${s.port}`, ...headers } }, (r) => { r.resume(); resolve(r.statusCode); }).end(); });
+  const raw = (headers, path = '/api/businesses') => new Promise((resolve) => { request({ host: '127.0.0.1', port: s.port, path, headers: { Host: `localhost:${s.port}`, Cookie: s.cookie(), ...headers } }, (r) => { r.resume(); resolve(r.statusCode); }).end(); });
   assert.equal(await raw({ 'Sec-Fetch-Site': 'cross-site' }), 403);
   assert.equal(await raw({ 'Sec-Fetch-Site': 'same-site' }), 403, 'another app on this computer is another site');
   assert.equal(await raw({ 'Sec-Fetch-Site': 'cross-site' }, '/api/backups/download'), 403);

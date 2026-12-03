@@ -46,13 +46,14 @@ export function Overview({ ctx }) {
   const { bid, biz, reloadAll } = ctx;
   const [o] = useData(() => api(`/b/${bid}/overview`), [bid, ctx.version]);
   if (!o) return html`<div class="loading">Loading…</div>`;
+  if (o.empty && !ctx.can('upload_documents')) return html`<${Empty} icon="book" title=${biz.name}>No statements have been imported for this business yet.<//>`;
   if (o.empty) {
     return html`<div class="page narrow">
       <div class="page-head"><div><h2>${biz.name}</h2><p class="muted">Start by adding this business's bank statements.</p></div></div>
       <${Dropzone} ctx=${ctx} onDone=${reloadAll} />
       <div class="steps">
         <div><b>1. Upload statements</b><span>PDF statements from the bank, or CSV exports. One file per month is typical.</span></div>
-        <div><b>2. Review</b><span>Cuadra categorizes what it recognizes and asks you about the rest, grouped by payee.</span></div>
+        <div><b>2. Review</b><span>Nexgen_accounting categorizes what it recognizes and asks you about the rest, grouped by payee.</span></div>
         <div><b>3. Read the reports</b><span>Profit & Loss, Balance Sheet and cash flow, ready to print or send as Excel.</span></div>
       </div>
     </div>`;
@@ -65,17 +66,17 @@ export function Overview({ ctx }) {
     o.uncategorized > 0 ? { warn: true, text: `${plural(o.uncategorized, 'transaction')} have no category`, sub: 'They show up as “Uncategorized” in the reports.', link: href(bid, 'transactions', { category: 'none' }), action: 'Open' } : null,
     o.statements.failed > 0 ? { bad: true, text: `${plural(o.statements.failed, 'statement')} do not match the bank totals`, sub: 'Open Documents and check them before trusting the numbers.', link: href(bid, 'documents'), action: 'Open' } : null,
     o.statements.n > 0 && !o.statements.failed ? (o.statements.unverified ? { text: `${o.statements.ok} of ${plural(o.statements.n, 'statement')} match the bank to the cent`, sub: `${o.statements.unverified} could not be checked (no balances in the file).`, link: href(bid, 'documents'), action: 'Open' } : { text: `All ${plural(o.statements.n, 'statement')} match the bank to the cent` }) : null,
-    ...missing.map((a) => ({ warn: true, text: `${a.name}${a.last4 ? ' ••' + a.last4 : ''} is missing ${a.missing.length > 3 ? plural(a.missing.length, 'month') : a.missing.join(', ')}`, sub: `Statements cover it through ${shortDate(a.through)}.`, link: href(bid, 'documents'), action: 'Upload' })),
+    ...missing.map((a) => ({ warn: true, text: `${a.name}${a.last4 ? ' ••' + a.last4 : ''} is missing ${a.missing.length > 3 ? plural(a.missing.length, 'month') : a.missing.join(', ')}`, sub: `Statements cover it through ${shortDate(a.through)}.`, link: href(bid, 'documents'), action: ctx.can('upload_documents') ? 'Upload' : 'View' })),
     o.gaps > 0 ? { warn: true, text: 'A statement seems to be missing in the middle', sub: 'One beginning balance does not continue from the previous ending balance.', link: href(bid, 'documents'), action: 'Open' } : null,
     o.balanced ? { warn: !!o.unresolved?.length, text: o.unresolved?.length ? 'The equation balances; accounts still need attention' : 'The balance sheet equation balances', sub: o.unresolved?.length ? 'Unmatched transfers or card payments remain. Check the other accounts before relying on the balance sheet.' : '', link: href(bid, 'balance'), action: 'Check' } : { bad: true, text: 'The balance sheet is out of balance', link: href(bid, 'balance'), action: 'Open' },
-    biz.closed_through ? { lock: true, text: `Books are closed through ${shortDate(biz.closed_through)}`, link: href(bid, 'settings'), action: 'Change' } : null,
-    o.backup ? { text: `Last backup ${timeAgo(o.backup.createdAt)}`, link: href(bid, 'settings'), action: 'Backups' } : { warn: true, text: 'No backup yet', link: href(bid, 'settings'), action: 'Back up' },
+    biz.closed_through ? { lock: true, text: `Books are closed through ${shortDate(biz.closed_through)}`, link: ctx.accountant ? href(bid, 'settings') : null, action: 'Change' } : null,
+    !ctx.accountant ? null : o.backup ? { text: `Last backup ${timeAgo(o.backup.createdAt)}`, link: href(bid, 'settings'), action: 'Backups' } : { warn: true, text: 'No backup yet', link: href(bid, 'settings'), action: 'Back up' },
   ].filter(Boolean);
   const kpi = (label, value, sub, link) => html`<a class="kpi" href=${link}><span class="kpi-label">${label}</span><span class="kpi-value">${value}</span><span class="kpi-sub">${sub}</span></a>`;
   return html`<div class="page">
     <div class="page-head">
       <div><h2>${biz.name}</h2><p class="muted">${biz.entity_type ? `${biz.entity_type} · ` : ''}Books from ${shortDate(o.firstDate)} to ${shortDate(o.lastDate)} · ${plural(o.transactions, 'transaction')}</p></div>
-      <div class="page-actions"><a class="btn" href=${href(bid, 'documents')}><${Icon} name="upload" size=${14} />Upload statements</a><a class="btn primary" href=${`/api/b/${bid}/reports/workbook?from=${o.from}&to=${o.to}`}><${Icon} name="table" size=${14} />Excel for the accountant</a></div>
+      <div class="page-actions">${ctx.can('upload_documents') && html`<a class="btn" href=${href(bid, 'documents')}><${Icon} name="upload" size=${14} />Upload statements</a>`}<a class="btn primary" href=${`/api/b/${bid}/reports/workbook?from=${o.from}&to=${o.to}`}><${Icon} name="table" size=${14} />Excel for the accountant</a></div>
     </div>
     <${ReviewProgress} ctx=${ctx} overview=${o} />
     <div class="kpis">
@@ -108,7 +109,7 @@ export function Overview({ ctx }) {
 export function Review({ ctx }) {
   const { bid, cats, byId, types, reloadAll } = ctx;
   const [groups, reload] = useData(() => api(`/b/${bid}/review`), [bid, ctx.version]);
-  const [remember, setRemember] = useState(true);
+  const [remember, setRemember] = useState(ctx.can('manage_rules'));
   const [open, setOpen] = useState(new Set());
   const [busy, setBusy] = useState(null);
   const [choice, setChoice] = useState({});
@@ -131,18 +132,18 @@ export function Review({ ctx }) {
     if (r) { toast(`${plural(g.count, 'transaction')} confirmed as ${byId.get(category_id)?.name}${r.rule ? '. Remembered for next time.' : '.'}`); reload(); reloadAll(); }
   };
   const flip = (k) => { const s = new Set(open); if (s.has(k)) s.delete(k); else s.add(k); setOpen(s); };
-  if (!groups.length) return html`<div class="page"><${ReviewProgress} ctx=${ctx} overview=${o} onStartAll=${startAll} /><${Empty} icon="check" title="Review queue complete">Check your statements and balance sheet next. You can include automatic matches above if you want to confirm those too.<//>${o?.unresolved?.length ? html`<div class="notice">Some transfers or card balances are unresolved. <a href=${href(bid, 'balance')}>Check the balance sheet</a></div>` : ''}</div>`;
+  if (!groups.length) return html`<div class="page"><${ReviewProgress} ctx=${ctx} overview=${o} onStartAll=${ctx.can('edit_transactions') ? startAll : undefined} /><${Empty} icon="check" title="Review queue complete">Check your statements and balance sheet next. You can include automatic matches above if you want to confirm those too.<//>${o?.unresolved?.length ? html`<div class="notice">Some transfers or card balances are unresolved. <a href=${href(bid, 'balance')}>Check the balance sheet</a></div>` : ''}</div>`;
   return html`<div class="review-page">
-    <div class="pad"><${ReviewProgress} ctx=${ctx} overview=${o} onStartAll=${startAll} />
+    <div class="pad"><${ReviewProgress} ctx=${ctx} overview=${o} onStartAll=${ctx.can('edit_transactions') ? startAll : undefined} />
     <nav class="review-stages" aria-label="Review steps">${REVIEW_STEPS.map((s, i) => html`<button class=${'btn ' + (active === s.id ? 'primary' : '')} aria-current=${active === s.id ? 'step' : undefined} onClick=${() => setStage(s.id)}>${i + 1}. ${s.title} · ${counts[s.id]}</button>`)}</nav>
     <h2>${step.title}</h2><p class="review-help">${step.help}</p></div>
     <div class="toolbar">
       <div class="stat"><b>${plural(total, 'transaction')}</b><span class="muted">in ${plural(groups.length, 'group')}, largest first</span></div>
       <span class="spacer" />
-      <label class="check inline" title="Creates a rule for the payee, so the next statement does not ask again"><input type="checkbox" checked=${remember} onChange=${(e) => setRemember(e.target.checked)} />Remember my answers</label>
+      ${ctx.can('edit_transactions') && ctx.can('manage_rules') && html`<label class="check inline" title="Creates a rule for the payee, so the next statement does not ask again"><input type="checkbox" checked=${remember} onChange=${(e) => setRemember(e.target.checked)} />Remember my answers</label>`}
       <a class="btn" href=${href(bid, 'transactions', { review: 1 })}><${Icon} name="list" size=${14} />See as a list</a>
     </div>
-    <div class="notice plain">Each row is one payee. If the suggested category is right, confirm it. If not, pick the right one first. Nothing here is counted as final until you answer.</div>
+    <div class="notice plain">${ctx.can('edit_transactions') ? 'Each row is one payee. Confirm the suggested category or choose another one.' : 'These transactions are waiting for review. Your accountant can confirm their categories.'}</div>
     ${!visible.length && html`<div class="card stage-complete"><h3>This step is complete</h3><p>No transactions remain in ${step.title.toLowerCase()}.</p><button class="btn primary" onClick=${() => setStage(REVIEW_STEPS.find((s) => counts[s.id])?.id || null)}>Continue to the next step</button></div>`}
     <div class="rv" role="list">
       <div class="rv-row rv-head" aria-hidden="true"><span /><span>Payee</span><span class="num">Total</span><span>Category</span><span>Why it is here</span><span /></div>
@@ -151,9 +152,9 @@ export function Review({ ctx }) {
           <button class="chevbtn rv-chev" aria-expanded=${isOpen} aria-label=${`Show the ${plural(g.count, 'transaction')} for ${g.payee}`} onClick=${() => flip(g.key)}><span class=${'chev' + (isOpen ? ' open' : '')}><${Icon} name="right" size=${13} /></span></button>
           <div class="rv-payee"><b>${g.payee || '(no name)'}</b><div class="muted small">${plural(g.count, 'transaction')} · ${g.dir === 'in' ? 'money in' : 'money out'} · ${g.first === g.last ? shortDate(g.first) : `${shortDate(g.first, false)} – ${shortDate(g.last)}`}</div></div>
           <div class=${'rv-total num amt' + (g.total > 0 ? ' pos' : '')}>${money(g.total)}</div>
-          <div class="rv-cat"><${CategoryPicker} cats=${cats} types=${types} value=${picked(g)} allowNone=${false} onChange=${(id) => setChoice({ ...choice, [g.key]: id })}><button class="btn picker" aria-label=${`Category for ${g.payee}: ${cat?.name || 'none'}. Change`}><${CatChip} cat=${cat} /><${Icon} name="down" size=${14} /></button><//></div>
+          <div class="rv-cat">${ctx.can('edit_transactions') ? html`<${CategoryPicker} cats=${cats} types=${types} value=${picked(g)} allowNone=${false} onChange=${(id) => setChoice({ ...choice, [g.key]: id })}><button class="btn picker" aria-label=${`Category for ${g.payee}: ${cat?.name || 'none'}. Change`}><${CatChip} cat=${cat} /><${Icon} name="down" size=${14} /></button><//>` : html`<${CatChip} cat=${cat} />`}</div>
           <div class="rv-why muted">${g.why}${needsAccount(g, picked(g)) && html`<div class="warn-text">Choose the actual purpose, or <a href=${href(bid, 'accounts')}>add the other business account</a> before confirming this as a transfer.</div>`}</div>
-          <div class="rv-act"><button class="btn primary sm" disabled=${!picked(g) || busy !== null || needsAccount(g, picked(g))} onClick=${() => answer(g)}>${busy === g.key ? 'Saving…' : 'Confirm'}</button></div>
+          <div class="rv-act">${ctx.can('edit_transactions') && html`<button class="btn primary sm" disabled=${!picked(g) || busy !== null || needsAccount(g, picked(g))} onClick=${() => answer(g)}>${busy === g.key ? 'Saving…' : 'Confirm'}</button>`}</div>
         </div>
         ${isOpen && html`<div class="rv-items">${g.items.map((i) => html`<a key=${i.id} class="rv-item" href=${href(bid, 'transactions', { payee: g.payee, open: i.id })}><span class="muted nowrap">${shortDate(i.date)}</span><span class="mono ellipsis">${i.description}</span><span class="num">${money(i.amount)}</span></a>`)}</div>`}
       </div>`; })}
@@ -206,7 +207,7 @@ export function Settings({ ctx }) {
   const remove = async () => {
     if (!(await confirmDialog({ title: `Delete ${biz.name}?`, body: `This removes the business with its ${plural(biz.txnCount, 'transaction')}, statements, categories and rules. A backup is saved first, so it can be brought back from Backups.`, confirmLabel: 'Delete business', danger: true, typeToConfirm: biz.name }))) return;
     const r = await guard(() => api(`/businesses/${bid}`, { method: 'DELETE' }));
-    if (r) { localStorage.removeItem('cuadra.business'); toast(`${biz.name} deleted`); location.hash = ''; setTimeout(() => location.reload(), 300); }
+    if (r) { localStorage.removeItem(`nexgen.${ctx.user.id}.business`); toast(`${biz.name} deleted`); location.hash = ''; setTimeout(() => location.reload(), 300); }
   };
   const REASON = { manual: 'Saved by you', auto: 'Automatic', startup: 'When the app started', download: 'Before a download', 'before-delete': 'Before deleting', 'before-restore': 'Before a restore', 'before-upgrade': 'Before an app update', 'before-assistant': 'Before the assistant made changes' };
   return html`<div class="page narrow settings">
@@ -234,7 +235,7 @@ export function Settings({ ctx }) {
 
     <section class="card">
       <h3>Backups</h3>
-      <p class="muted">Cuadra saves a copy of all your books automatically every few hours while you work, when it starts, and before anything is deleted. Backups cover every business at once.</p>
+      <p class="muted">Nexgen_accounting saves a copy of all your books automatically every few hours while you work, when it starts, and before anything is deleted. Backups cover every business at once.</p>
       <div class="card-actions left">
         <button class="btn" disabled=${busy} onClick=${backupNow}><${Icon} name="shield" size=${14} />Back up now</button>
         <a class="btn" href="/api/backups/download"><${Icon} name="download" size=${14} />Download everything (.zip)</a>
@@ -249,17 +250,17 @@ export function Settings({ ctx }) {
     <section class="card">
       <h3>About</h3>
       <dl class="about">
-        <dt>Version</dt><dd>Cuadra Books ${app?.version || ''}</dd>
+        <dt>Version</dt><dd>Nexgen_accounting ${app?.version || ''}</dd>
         <dt>Your data</dt><dd class="mono">${app?.dataDir || ''}</dd>
         <dt>Privacy</dt><dd>${ai?.configured ? 'Your books are stored only on this computer. The AI assistant is on: your questions, and the parts of the books it looks up to answer them, are sent to Anthropic. Nothing else leaves this computer, and the app does not connect to your bank.' : 'Everything stays on this computer. The app does not connect to your bank or to any outside service. The optional AI assistant is off.'}</dd>
         <dt>Method</dt><dd>Cash basis. Statements are the source of truth: each one is checked against the bank's own totals when it is imported.</dd>
       </dl>
-      <div class="card-actions left"><button class="btn" onClick=${async () => { if (await confirmDialog({ title: 'Quit Cuadra Books?', body: 'The app stops and this page will no longer load until you open Cuadra Books again. Your data is saved.', confirmLabel: 'Quit' })) { await guard(() => api('/quit', { method: 'POST' })); toast('Cuadra Books has stopped. You can close this tab.'); } }}>Quit the app</button></div>
+      <div class="card-actions left"><button class="btn" onClick=${async () => { if (await confirmDialog({ title: 'Quit Nexgen_accounting?', body: 'The app stops and this page will no longer load until you open Nexgen_accounting again. Your data is saved.', confirmLabel: 'Quit' })) { await guard(() => api('/quit', { method: 'POST' })); toast('Nexgen_accounting has stopped. You can close this tab.'); } }}>Quit the app</button></div>
     </section>
 
     <section class="card danger-zone">
       <h3>Delete this business</h3>
-      <p class="muted">Removes ${biz.name} and everything in it from Cuadra. Other businesses are not affected.</p>
+      <p class="muted">Removes ${biz.name} and everything in it from Nexgen_accounting. Other businesses are not affected.</p>
       <div class="card-actions left"><button class="btn danger" onClick=${remove}><${Icon} name="trash" size=${14} />Delete ${biz.name}</button></div>
     </section>
   </div>`;

@@ -55,16 +55,17 @@ export function refreshOpening(accountId) {
   run('UPDATE accounts SET opening_balance=?, opening_date=? WHERE id=?', first ? first.beginning_balance : 0, first ? first.period_start : null, accountId);
 }
 
-export async function importStatement(businessId, filename, bytes, { accountId = null, flip = false, reviewAll = false } = {}) {
+export async function importStatement(businessId, filename, bytes, { accountId = null, flip = false, reviewAll = false, checkAccess = () => {} } = {}) {
+  let parsed;
+  try { parsed = await parseFile(filename, bytes, { flip }); }
+  catch (e) { throw e instanceof ImportError ? e : new ImportError(e.message || 'This file could not be read.'); }
+  checkAccess();
   const business = get('SELECT * FROM businesses WHERE id=?', businessId);
   if (!business) throw new ImportError('Business not found.');
   const sha = createHash('sha256').update(bytes).digest('hex');
   const dup = get('SELECT filename FROM statements WHERE business_id=? AND sha256=?', businessId, sha);
   if (dup) throw new ImportError(`This file was already imported (as "${dup.filename}").`);
 
-  let parsed;
-  try { parsed = await parseFile(filename, bytes, { flip }); }
-  catch (e) { throw e instanceof ImportError ? e : new ImportError(e.message || 'This file could not be read.'); }
   const { kind, ext, st } = parsed;
   // A statement that starts inside the closed period could also move the account's opening balance.
   if (business.closed_through && (st.transactions.some((t) => t.date <= business.closed_through) || (st.beginningBalance != null && st.periodStart <= business.closed_through))) {

@@ -13,7 +13,7 @@ const GroupSelect = ({ r, groups = GROUPS }) => html`<select class="btn" value=$
 const basis = (biz) => `Cash basis · Prepared ${stamp()}${biz.reviewCount ? ` · Draft: ${plural(biz.reviewCount, 'transaction')} still to review` : ''}`;
 // On paper the basis line sits under the title, so it can never be stranded alone on a last page.
 const ReportHead = ({ biz, title, sub }) => html`<div class="report-head"><h1>${biz.name}</h1><h2>${title}</h2><p>${sub}</p><p class="print-only basis">${basis(biz)}</p></div>`;
-const ReportFoot = ({ biz }) => html`<div class="report-foot no-print">${basis(biz)} with Cuadra Books</div>`;
+const ReportFoot = ({ biz }) => html`<div class="report-foot no-print">${basis(biz)} with Nexgen_accounting</div>`;
 const DraftNotice = ({ ctx }) => (ctx.biz.reviewCount > 0 ? html`<div class="notice no-print"><${Icon} name="alert" size=${14} /><span>${plural(ctx.biz.reviewCount, 'transaction')} still need review, so these numbers are a draft.</span><a href=${href(ctx.bid, 'review')}>Review them</a></div>` : null);
 const Downloads = ({ ctx, r, csv }) => html`
   <a class="btn" href=${`/api/b/${ctx.bid}/reports/workbook?from=${r.from}&to=${r.to}`} title="Profit & Loss, Balance Sheet, every transaction and payee totals in one workbook"><${Icon} name="table" size=${14} />Excel</a>

@@ -7,7 +7,7 @@ const acct = (a) => `${a.name}${a.last4 ? ' ••' + a.last4 : ''}`;
 // =====================================================================
 // Accounts
 // =====================================================================
-export function AccountModal({ bid, account, onClose, onSaved }) {
+export function AccountModal({ bid, account, canDelete = false, onClose, onSaved }) {
   const [f, setF] = useState(account ? { ...account, opening_balance: account.opening_manual ? (account.opening_balance / 100).toFixed(2) : '' } : { name: '', institution: '', type: 'checking', last4: '', opening_balance: '', opening_date: '' });
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -36,7 +36,7 @@ export function AccountModal({ bid, account, onClose, onSaved }) {
       </div>
     </div>
     <div class="modal-foot">
-      ${account && html`<button class="btn danger-text" onClick=${del}>Delete account</button>`}
+      ${account && canDelete && html`<button class="btn danger-text" onClick=${del}>Delete account</button>`}
       <span class="spacer" /><button class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${busy || !f.name.trim()} onClick=${save}>${account ? 'Save' : 'Add account'}</button>
     </div>
   <//>`;
@@ -49,13 +49,13 @@ export function Accounts({ ctx }) {
     <div class="toolbar">
       <div class="stat"><span class="muted">Total balance</span><b>${money(biz.balance)}</b></div>
       <span class="spacer" />
-      <button class="btn" onClick=${() => go(bid, 'documents')}><${Icon} name="upload" size=${14} />Upload statements</button>
-      <button class="btn" onClick=${() => setEdit({})}><${Icon} name="plus" size=${14} />Add account</button>
+      ${ctx.can('upload_documents') && html`<button class="btn" onClick=${() => go(bid, 'documents')}><${Icon} name="upload" size=${14} />Upload statements</button>`}
+      ${ctx.can('manage_accounts') && html`<button class="btn" onClick=${() => setEdit({})}><${Icon} name="plus" size=${14} />Add account</button>`}
     </div>
     ${biz.accounts.length === 0 ? html`<${Empty} icon="wallet" title="No accounts yet">Upload a bank statement and its account is created for you, or add one by hand (for example “Cash”).<//>` : html`
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Account</th><th>Bank</th><th>Type</th><th>Last activity</th><th class="num">Transactions</th><th class="num">Balance</th></tr></thead>
-      <tbody>${biz.accounts.map((a) => html`<tr key=${a.id} class="click" onClick=${() => setEdit(a)}>
+      <tbody>${biz.accounts.map((a) => html`<tr key=${a.id} class=${ctx.can('manage_accounts') ? 'click' : ''} onClick=${ctx.can('manage_accounts') ? () => setEdit(a) : undefined}>
         <td><b>${a.name}</b>${a.last4 && html` <span class="muted">••${a.last4}</span>`}</td>
         <td>${a.institution || '—'}</td><td>${ACCOUNT_TYPES[a.type] || a.type}</td>
         <td>${a.lastDate ? shortDate(a.lastDate) : '—'}</td>
@@ -72,7 +72,7 @@ export function Accounts({ ctx }) {
           <td class="num">${b.accounts.length}</td><td class="num">${b.txnCount}</td><td class="num">${b.reviewCount || '—'}</td><td class="num amt">${money(b.balance)}</td>
         </tr>`)}</tbody>
       </table></div>`}
-    ${edit && html`<${AccountModal} bid=${bid} account=${edit.id ? edit : null} onClose=${() => setEdit(null)} onSaved=${reloadAll} />`}`;
+    ${edit && html`<${AccountModal} bid=${bid} account=${edit.id ? edit : null} canDelete=${(!edit.txnCount || ctx.can('edit_transactions')) && (!edit.statementCount || ctx.can('delete_documents'))} onClose=${() => setEdit(null)} onSaved=${reloadAll} />`}`;
 }
 
 // =====================================================================
@@ -133,9 +133,9 @@ export function Categories({ ctx }) {
     <td class="num">${c.count ? html`<a href=${href(bid, 'transactions', { exact_category: c.id })}>${c.count}</a>` : html`<span class="muted">0</span>`}</td>
     <td class="num amt">${c.total ? money(c.total) : html`<span class="muted">—</span>`}</td>
     <td class="actions">
-      ${!sub && !c.system && html`<button class="iconbtn" title="Add a subcategory" aria-label=${`Add a subcategory to ${c.name}`} onClick=${() => setModal({ type: c.type, parent_id: c.id })}><${Icon} name="plus" size=${14} /></button>`}
-      ${!c.system && html`<button class="iconbtn" title="Rename" aria-label=${`Rename ${c.name}`} onClick=${() => setModal(c)}><${Icon} name="pencil" size=${14} /></button>`}
-      ${!c.system && c.key !== 'transfer' && html`<button class="iconbtn" title="Delete" aria-label=${`Delete ${c.name}`} onClick=${() => del(c)}><${Icon} name="trash" size=${14} /></button>`}
+      ${ctx.can('manage_categories') && !sub && !c.system && html`<button class="iconbtn" title="Add a subcategory" aria-label=${`Add a subcategory to ${c.name}`} onClick=${() => setModal({ type: c.type, parent_id: c.id })}><${Icon} name="plus" size=${14} /></button>`}
+      ${ctx.can('manage_categories') && !c.system && html`<button class="iconbtn" title="Rename" aria-label=${`Rename ${c.name}`} onClick=${() => setModal(c)}><${Icon} name="pencil" size=${14} /></button>`}
+      ${ctx.can('manage_categories') && !c.system && c.key !== 'transfer' && (!c.hasTxnDependencies || ctx.can('edit_transactions')) && (!c.hasRuleDependencies || ctx.can('manage_rules')) && html`<button class="iconbtn" title="Delete" aria-label=${`Delete ${c.name}`} onClick=${() => del(c)}><${Icon} name="trash" size=${14} /></button>`}
     </td>
   </tr>`;
   const sections = TYPE_ORDER.map((type) => {
@@ -145,7 +145,7 @@ export function Categories({ ctx }) {
   return html`
     <div class="toolbar">
       <div class="search"><${Icon} name="search" size=${14} /><input placeholder="Search categories" aria-label="Search categories" value=${q} onInput=${(e) => setQ(e.target.value)} /></div>
-      <span class="spacer" /><button class="btn" onClick=${() => setModal({})}><${Icon} name="plus" size=${14} />Add category</button>
+      <span class="spacer" />${ctx.can('manage_categories') && html`<button class="btn" onClick=${() => setModal({})}><${Icon} name="plus" size=${14} />Add category</button>`}
     </div>
     <div class="table-wrap fill"><table class="table cats">
       <thead><tr><th>Transaction category</th><th>Description</th><th class="num">%</th><th class="num">Transactions</th><th class="num">Net amount</th><th /></tr></thead>
@@ -196,6 +196,7 @@ export function Dropzone({ ctx, onDone }) {
     const r = await uploadFiles(bid, files, account, flip, reviewAll);
     setBusy(null); ctx.uploadComplete(r, bid);
   };
+  if (!ctx.can('upload_documents')) return null;
   return html`<div>
     <div class=${'dropzone' + (over ? ' over' : '') + (busy ? ' busy' : '')} onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)}
       onDrop=${(e) => { e.preventDefault(); setOver(false); handle(e.dataTransfer.files); }} onClick=${() => !busy && input.current.click()} onKeyDown=${(e) => (e.key === 'Enter' || e.key === ' ') && !busy && (e.preventDefault(), input.current.click())} role="button" tabindex="0" aria-label="Upload bank statements">
@@ -225,7 +226,7 @@ export function Documents({ ctx }) {
   const status = (d) => (d.reconciled === 1 ? html`<span class="badge ok"><${Icon} name="check" size=${12} />Reconciled</span>` : d.reconciled === 0 ? html`<span class="badge err"><${Icon} name="alert" size=${12} />Does not match</span>` : html`<span class="badge">Not verified</span>`);
   return html`
     <div class="pad"><${UploadSummary} ctx=${ctx} /><${Dropzone} ctx=${ctx} onDone=${() => { reload(); reloadAll(); }} /><${ReviewProgress} ctx=${ctx} /></div>
-    ${!docs ? html`<div class="loading">Loading…</div>` : docs.length === 0 ? html`<${Empty} icon="folder" title="No documents yet">Statements you upload are kept here, next to the transactions they produced.<//>` : html`
+    ${!docs ? html`<div class="loading">Loading…</div>` : docs.length === 0 ? html`<${Empty} icon="folder" title="No documents yet">Imported statements appear here alongside their transactions.<//>` : html`
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Document</th><th>Account</th><th>Period</th><th class="num">Beginning</th><th class="num">Ending</th><th class="num">Transactions</th><th>Checked against bank</th><th /></tr></thead>
       <tbody>${docs.map((d) => html`<tr key=${d.id} class="hover-actions">
@@ -236,7 +237,7 @@ export function Documents({ ctx }) {
         <td class="num">${d.ending_balance == null ? '—' : money(d.ending_balance)}</td>
         <td class="num"><a href=${href(bid, 'transactions', { statement: d.id })}>${d.txn_count}</a></td>
         <td><button class="linkbtn" title="See the checks" onClick=${() => setDetail(d)}>${status(d)}</button></td>
-        <td class="actions"><button class="iconbtn" title="Delete" aria-label=${`Delete ${d.filename}`} onClick=${() => del(d)}><${Icon} name="trash" size=${14} /></button></td>
+        <td class="actions">${ctx.can('delete_documents') && html`<button class="iconbtn" title="Delete" aria-label=${`Delete ${d.filename}`} onClick=${() => del(d)}><${Icon} name="trash" size=${14} /></button>`}</td>
       </tr>`)}</tbody>
     </table></div>`}
     ${detail && html`<${Modal} title="How this statement was checked" onClose=${() => setDetail(null)}>
@@ -297,18 +298,18 @@ export function Rules({ ctx }) {
   return html`
     <div class="toolbar">
       <span class="muted toolbar-text">Rules categorize transactions as statements come in, top rule first. A category you set by hand is never overwritten.</span>
-      <span class="spacer" /><button class="btn" onClick=${apply}><${Icon} name="refresh" size=${14} />Re-apply rules</button><button class="btn" onClick=${() => setModal({})}><${Icon} name="plus" size=${14} />Add rule</button>
+      <span class="spacer" />${ctx.can('manage_rules') && ctx.can('edit_transactions') && html`<button class="btn" onClick=${apply}><${Icon} name="refresh" size=${14} />Re-apply rules</button>`}${ctx.can('manage_rules') && html`<button class="btn" onClick=${() => setModal({})}><${Icon} name="plus" size=${14} />Add rule</button>`}
     </div>
     ${!rules ? html`<div class="loading">Loading…</div>` : rules.length === 0 ? html`<${Empty} icon="zap" title="No rules yet">Answer a group in Review, or tick “Remember” on a transaction, and the next statement categorizes itself.<//>` : html`
     <div class="table-wrap fill"><table class="table">
       <thead><tr><th>When</th><th>Direction</th><th>Categorize as</th><th class="num">Transactions</th><th>Note</th><th /></tr></thead>
-      <tbody>${rules.map((r) => html`<tr key=${r.id} class="hover-actions click" onClick=${() => setModal(r)}>
+      <tbody>${rules.map((r) => html`<tr key=${r.id} class=${ctx.can('manage_rules') ? 'hover-actions click' : ''} onClick=${ctx.can('manage_rules') ? () => setModal(r) : undefined}>
         <td>${FIELD_LABEL[r.field]} ${OP_LABEL[r.op]} <b class="mono">${r.pattern}</b></td>
         <td class="nowrap">${DIR_LABEL[r.direction]}</td>
         <td><${CatChip} cat=${byId.get(r.category_id)} />${r.needs_review ? html` <span class="badge warn">Flags for review</span>` : ''}</td>
         <td class="num">${r.hits || html`<span class="muted">0</span>`}</td>
         <td class="muted desc-col">${r.note}</td>
-        <td class="actions" onClick=${(e) => e.stopPropagation()}><button class="iconbtn" title="Delete" aria-label="Delete rule" onClick=${() => del(r)}><${Icon} name="trash" size=${14} /></button></td>
+        <td class="actions" onClick=${(e) => e.stopPropagation()}>${ctx.can('manage_rules') && html`<button class="iconbtn" title="Delete" aria-label="Delete rule" onClick=${() => del(r)}><${Icon} name="trash" size=${14} /></button>`}</td>
       </tr>`)}</tbody>
     </table></div>`}
     ${modal && html`<${RuleModal} ctx=${ctx} rule=${modal.id ? modal : null} onClose=${() => setModal(null)} onSaved=${() => { reload(); reloadAll(); }} />`}`;
@@ -365,7 +366,7 @@ export function Payees({ ctx, query }) {
         <td class="num">${p.paid ? money(p.paid) : html`<span class="muted">—</span>`}</td>
         <td class="muted">${p.category || 'Uncategorized'}</td>
         <td class="nowrap">${shortDate(p.last)}</td>
-        <td class="actions" onClick=${(e) => e.stopPropagation()}><button class="iconbtn" title="Rename or merge" aria-label=${`Rename ${p.payee}`} onClick=${() => setRename(p)}><${Icon} name="pencil" size=${14} /></button></td>
+        <td class="actions" onClick=${(e) => e.stopPropagation()}>${ctx.can('manage_payees') && html`<button class="iconbtn" title="Rename or merge" aria-label=${`Rename ${p.payee}`} onClick=${() => setRename(p)}><${Icon} name="pencil" size=${14} /></button>`}</td>
       </tr>`)}</tbody>
     </table></div>
     <div class="pager"><span class="muted">${plural(list.length, 'payee')}</span><span class="spacer" /><span class="pager-sums"><span>Received <b>${money(list.reduce((s, p) => s + p.received, 0))}</b></span><span>Paid <b>${money(list.reduce((s, p) => s + p.paid, 0))}</b></span></span></div>`}
@@ -419,14 +420,14 @@ export function Journal({ ctx }) {
     if (r) { toast('Journal entry deleted'); reload(); reloadAll(); }
   };
   return html`
-    <div class="toolbar"><span class="muted toolbar-text">Manual adjustments that are not bank transactions.</span><span class="spacer" /><button class="btn" onClick=${() => setModal(true)}><${Icon} name="plus" size=${14} />New journal entry</button></div>
+    <div class="toolbar"><span class="muted toolbar-text">Manual adjustments that are not bank transactions.</span><span class="spacer" />${ctx.can('manage_journal') && html`<button class="btn" onClick=${() => setModal(true)}><${Icon} name="plus" size=${14} />New journal entry</button>`}</div>
     ${!entries ? html`<div class="loading">Loading…</div>` : entries.length === 0 ? html`<${Empty} icon="book" title="No journal entries">Most small businesses never need one. Use them for things the bank never sees, like depreciation or the balance of a loan.<//>` : html`
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Date</th><th>Memo</th><th>Account</th><th class="num">Debit</th><th class="num">Credit</th><th /></tr></thead>
       ${entries.map((e) => html`<tbody key=${e.id} class="entry">${e.lines.map((l, i) => html`<tr class="hover-actions">
         <td class="nowrap">${i === 0 ? shortDate(e.date) : ''}</td><td>${i === 0 ? e.memo : ''}</td><td>${l.name || html`<span class="muted">(deleted)</span>`}</td>
         <td class="num">${l.debit ? money(l.debit) : ''}</td><td class="num">${l.credit ? money(l.credit) : ''}</td>
-        <td class="actions">${i === 0 && html`<button class="iconbtn" title="Delete" aria-label="Delete journal entry" onClick=${() => del(e)}><${Icon} name="trash" size=${14} /></button>`}</td>
+        <td class="actions">${ctx.can('manage_journal') && i === 0 && html`<button class="iconbtn" title="Delete" aria-label="Delete journal entry" onClick=${() => del(e)}><${Icon} name="trash" size=${14} /></button>`}</td>
       </tr>`)}</tbody>`)}
     </table></div>`}
     ${modal && html`<${JournalModal} ctx=${ctx} onClose=${() => setModal(false)} onSaved=${() => { reload(); reloadAll(); }} />`}`;

@@ -10,9 +10,11 @@ export async function api(path, { method = 'GET', body, raw } = {}) {
       headers: raw ? { 'Content-Type': 'application/octet-stream' } : body ? { 'Content-Type': 'application/json' } : {},
       body: raw ?? (body ? JSON.stringify(body) : undefined),
     });
-  } catch { throw new Error('Cuadra Books is not answering. Check that the app is still running, then try again.'); }
+  } catch { throw new Error('Nexgen_accounting is not answering. Check that the app is still running, then try again.'); }
   const data = (res.headers.get('content-type') || '').includes('json') ? await res.json() : await res.text();
-  if (!res.ok) { const e = new Error(data?.error || 'That did not work. Try again.'); e.status = res.status; throw e; }
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('nexgen-session-expired'));
+    const e = new Error(data?.error || 'That did not work. Try again.'); e.status = res.status; throw e; }
   return data;
 }
 
@@ -103,6 +105,7 @@ export function useRoute() {
 
 // ---------- Icons ----------
 const P = {
+  exit: 'M10 4H5v16h5M9 12h12M16 7l5 5-5 5',
   plus: 'M12 5v14M5 12h14',
   home: 'M4 11l8-7 8 7M6 10v9h4v-5h4v5h4v-9',
   wallet: 'M3 7a2 2 0 0 1 2-2h13v4M3 7v10a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-3M3 7h16a1 1 0 0 1 1 1v3m0 0h-4a2 2 0 0 0 0 4h4m0-4v4',

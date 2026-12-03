@@ -51,8 +51,8 @@ export function restoreBackup(name) {
   const probe = new DatabaseSync(file, { readOnly: true });
   try {
     if (probe.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('That backup file is damaged and cannot be restored.');
-    if (!probe.prepare("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='businesses'").get()) throw new Error('That file is not a Cuadra Books backup.');
-    if (probe.prepare('PRAGMA user_version').get().user_version > SCHEMA_VERSION) throw new Error('That backup was made by a newer version of Cuadra Books.');
+    if (!probe.prepare("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='businesses'").get()) throw new Error('That file is not a Nexgen_accounting backup.');
+    if (probe.prepare('PRAGMA user_version').get().user_version > SCHEMA_VERSION) throw new Error('That backup was made by a newer version of Nexgen_accounting.');
   } finally { probe.close(); }
   const safety = createBackup('before-restore');
   closeDb();
@@ -106,7 +106,7 @@ export function fullBackupZip() {
   finally { rmSync(tmp, { recursive: true, force: true }); }
   const files = [
     { name: 'cuadra.db', data: snapshot },
-    { name: 'README.txt', data: 'Cuadra Books backup.\n\nTo restore: quit the app, put cuadra.db inside its "data" folder (replacing the one there),\nput the "uploads" folder next to it, and start the app again.\n' },
+    { name: 'README.txt', data: 'Nexgen_accounting backup.\n\nTo restore: quit the app, put cuadra.db inside its "data" folder (replacing the one there),\nput the "uploads" folder next to it, and start the app again.\n' },
   ];
   if (existsSync(UPLOAD_DIR)) {
     for (const dir of readdirSync(UPLOAD_DIR)) {

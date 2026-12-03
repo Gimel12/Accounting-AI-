@@ -298,12 +298,12 @@ export function coverage(bid, today) {
   return out;
 }
 
-export function overview(bid, today) {
+export function overview(bid, today, { includeBackup = true } = {}) {
   const stats = get('SELECT COUNT(*) n, COALESCE(SUM(needs_review),0) review, MIN(date) first, MAX(date) last FROM transactions WHERE business_id=?', bid);
   stats.uncategorized = get('SELECT COUNT(DISTINCT txn_id) n FROM ledger WHERE business_id=? AND category_id IS NULL', bid).n;
   const docs = get('SELECT COUNT(*) n, COALESCE(SUM(reconciled = 1),0) ok, COALESCE(SUM(reconciled = 0),0) failed, COALESCE(SUM(reconciled IS NULL),0) unverified FROM statements WHERE business_id=?', bid);
   const cov = coverage(bid, today);
-  const base = { transactions: stats.n, review: stats.review, uncategorized: stats.uncategorized, firstDate: stats.first, lastDate: stats.last, statements: docs, coverage: cov, gaps: Object.keys(continuity(bid)).length, backup: lastBackup() };
+  const base = { transactions: stats.n, review: stats.review, uncategorized: stats.uncategorized, firstDate: stats.first, lastDate: stats.last, statements: docs, coverage: cov, gaps: Object.keys(continuity(bid)).length, ...(includeBackup ? {backup: lastBackup()} : {}) };
   if (!stats.n) return { ...base, empty: true };
   const year = stats.last.slice(0, 4);
   const from = `${year}-01-01`; const to = stats.last;

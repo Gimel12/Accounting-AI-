@@ -96,6 +96,7 @@ export function ManualTxnModal({ ctx, txn, onClose, onSaved }) {
 function TxnDrawer({ ctx, id, onClose, onChanged }) {
   const { bid, cats, byId, types } = ctx;
   const [t, setT] = useState(null);
+  const editable = ctx.can('edit_transactions');
   const [applyAll, setApplyAll] = useState(false);
   const [modal, setModal] = useState(null);
   const [name, setName] = useState(null);
@@ -136,9 +137,9 @@ function TxnDrawer({ ctx, id, onClose, onChanged }) {
       <span class="spacer" /><button class="iconbtn" onClick=${onClose} aria-label="Close details"><${Icon} name="x" /></button>
     </div>
     <div class="drawer-body">
-      ${name === null ? html`<h2 class="drawer-title">${t.payee || t.description}<button class="iconbtn sm" title="Rename payee" aria-label="Rename payee" onClick=${() => { setName(t.payee); setRenameAll(true); }}><${Icon} name="pencil" size=${13} /></button></h2>` : html`<div class="rename">
+      ${name === null ? html`<h2 class="drawer-title">${t.payee || t.description}${editable && html`<button class="iconbtn sm" title="Rename payee" aria-label="Rename payee" onClick=${() => { setName(t.payee); setRenameAll(ctx.can('manage_payees')); }}><${Icon} name="pencil" size=${13} /></button>`}</h2>` : html`<div class="rename">
         <input aria-label="Payee name" value=${name} onInput=${(e) => setName(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') { e.stopPropagation(); setName(null); } }} ref=${(el) => el && !el.dataset.f && (el.dataset.f = 1, el.focus(), el.select())} />
-        ${t.similarAny > 0 && html`<label class="check"><input type="checkbox" checked=${renameAll} onChange=${(e) => setRenameAll(e.target.checked)} />Rename all ${t.similarAny + 1} with this name, and future ones</label>`}
+        ${ctx.can('manage_payees') && t.similarAny > 0 && html`<label class="check"><input type="checkbox" checked=${renameAll} onChange=${(e) => setRenameAll(e.target.checked)} />Rename all ${t.similarAny + 1} with this name, and future ones</label>`}
         <div class="rename-actions"><button class="btn primary" onClick=${rename}>Save name</button><button class="btn" onClick=${() => setName(null)}>Cancel</button></div>
       </div>`}
       <div class="drawer-amount">${money(t.amount)}</div>
@@ -146,16 +147,16 @@ function TxnDrawer({ ctx, id, onClose, onChanged }) {
       <div class="drawer-section">
         <div class="field-label">Category</div>
         ${t.is_split ? html`<div class="splits">${t.splits.map((s) => html`<div key=${s.id} class="split-row"><${CatChip} cat=${byId.get(s.category_id)} /><span class="spacer" /><span class="num">${money(s.amount)}</span>${s.note ? html`<div class="split-note">${s.note}</div>` : ''}</div>`)}</div>
-          <button class="btn block" onClick=${() => setModal('split')}><${Icon} name="split" size=${14} />Edit split</button>` : html`
+          ${editable && html`<button class="btn block" onClick=${() => setModal('split')}><${Icon} name="split" size=${14} />Edit split</button>`}` : !editable ? html`<${CatChip} cat=${cat} />` : html`
           <${CategoryPicker} cats=${cats} types=${types} value=${t.category_id} onChange=${setCategory}>
             <button class="btn block picker" aria-label=${`Category: ${cat?.name || 'Uncategorized'}. Change`}><${CatChip} cat=${cat} /><span class="spacer" /><${Icon} name="down" size=${14} /></button>
           <//>
           ${cat && html`<div class="field-hint">${types[cat.type]}${cat.description ? ` · ${cat.description}` : ''}</div>`}
-          ${t.similar > 0 && html`<label class="check"><input type="checkbox" checked=${applyAll} onChange=${(e) => setApplyAll(e.target.checked)} />Remember my next choice for “${t.payee}” (${plural(t.similar, 'other transaction')})</label>`}
+          ${ctx.can('manage_rules') && t.similar > 0 && html`<label class="check"><input type="checkbox" checked=${applyAll} onChange=${(e) => setApplyAll(e.target.checked)} />Remember my next choice for “${t.payee}” (${plural(t.similar, 'other transaction')})</label>`}
           <button class="btn block" onClick=${() => setModal('split')}><${Icon} name="split" size=${14} />Split between categories</button>`}
         ${flagged && html`<div class="flag-note"><${Icon} name="info" size=${14} /><span>${flagged}</span></div>`}
-        ${t.needs_review && (t.category_id || t.is_split) ? html`<button class="btn primary block confirm" onClick=${() => patch({ needs_review: false })}><${Icon} name="check" size=${14} />Looks right, mark as reviewed</button>` : ''}
-        ${!t.needs_review ? html`<button class="linkbtn subtle" onClick=${() => patch({ needs_review: true })}>Flag for review again</button>` : ''}
+        ${editable && t.needs_review && (t.category_id || t.is_split) ? html`<button class="btn primary block confirm" onClick=${() => patch({ needs_review: false })}><${Icon} name="check" size=${14} />Looks right, mark as reviewed</button>` : ''}
+        ${editable && !t.needs_review ? html`<button class="linkbtn subtle" onClick=${() => patch({ needs_review: true })}>Flag for review again</button>` : ''}
       </div>
 
       <div class="drawer-section">
@@ -169,11 +170,11 @@ function TxnDrawer({ ctx, id, onClose, onChanged }) {
           ${t.similar > 0 ? html`<dt>Same payee</dt><dd><a href=${href(bid, 'transactions', { payee: t.payee })}>${plural(t.similar, 'other transaction')}</a></dd>` : ''}
           ${t.statement ? html`<dt>Source</dt><dd><a href=${`/api/b/${bid}/documents/${t.statement_id}/file`} target="_blank" rel="noopener">${t.statement.filename}</a></dd>` : ''}
         </dl>
-        ${t.manual ? html`<div class="drawer-actions"><button class="btn" onClick=${() => setModal('edit')}><${Icon} name="pencil" size=${14} />Edit</button><button class="btn danger-text" onClick=${remove}><${Icon} name="trash" size=${14} />Delete</button></div>` : ''}
+        ${editable && t.manual ? html`<div class="drawer-actions"><button class="btn" onClick=${() => setModal('edit')}><${Icon} name="pencil" size=${14} />Edit</button><button class="btn danger-text" onClick=${remove}><${Icon} name="trash" size=${14} />Delete</button></div>` : ''}
       </div>
       <div class="drawer-section">
         <h4>Note</h4>
-        <textarea rows="3" aria-label="Note" placeholder="Add a note for your accountant…" value=${t.note} onBlur=${(e) => e.target.value !== t.note && patch({ note: e.target.value })}></textarea>
+        <textarea readonly=${!editable} rows="3" aria-label="Note" placeholder=${editable ? 'Add a note for your accountant…' : 'No note'} value=${t.note} onBlur=${(e) => e.target.value !== t.note && patch({ note: e.target.value })}></textarea>
       </div>
     </div>
     ${modal === 'split' && html`<${SplitModal} ctx=${ctx} t=${t} onClose=${() => setModal(null)} onSaved=${() => { load(); onChanged(); }} />`}
@@ -186,6 +187,7 @@ function TxnDrawer({ ctx, id, onClose, onChanged }) {
 // ---------------------------------------------------------------------------
 export function Transactions({ ctx, query }) {
   const { bid, biz, cats, byId, types, reloadAll } = ctx;
+  const editable = ctx.can('edit_transactions');
   const params = Object.fromEntries(query);
   const page = Math.max(1, +(params.page || 1));
   const [data, setData] = useState(null);
@@ -264,20 +266,20 @@ export function Transactions({ ctx, query }) {
         <button class=${'btn' + (params.review ? ' active warn' : '')} aria-pressed=${!!params.review} onClick=${() => setParam({ review: params.review ? '' : '1' })}>Needs review${biz.reviewCount ? html`<span class="count">${biz.reviewCount}</span>` : ''}</button>
         ${hasFilters && html`<button class="btn ghost" onClick=${() => go(bid, 'transactions')}>Clear</button>`}
         <span class="spacer" />
-        <button class="btn" onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} />Add</button>
+        ${editable && html`<button class="btn" onClick=${() => setAdding(true)}><${Icon} name="plus" size=${14} />Add</button>`}
         <a class="btn icon-only" href=${`/api/b/${bid}/export/transactions.csv?${exportQ}`} title="Download these transactions as CSV" aria-label="Download CSV"><${Icon} name="download" /></a>
       </div>
       ${(params.payee || params.statement) && html`<div class="notice plain">${params.payee ? html`Showing transactions with payee “${params.payee}”.` : 'Showing the transactions from one statement.'} <a href=${href(bid, 'transactions', { ...params, payee: '', statement: '', page: '' })}>Show all</a></div>`}
-      ${sel.size > 0 && html`<div class="bulkbar">
+      ${editable && sel.size > 0 && html`<div class="bulkbar">
         <b>${sel.size} selected</b>
         <${CategoryPicker} cats=${cats} types=${types} onChange=${(id) => bulk({ category_id: id })}><button class="btn"><${Icon} name="tag" size=${14} />Set category</button><//>
         <button class="btn" onClick=${() => bulk({ needs_review: false })}><${Icon} name="check" size=${14} />Mark reviewed</button>
         <button class="btn ghost" onClick=${() => setSel(new Set())}>Cancel</button>
       </div>`}
-      ${!data ? html`<div class="loading">Loading…</div>` : rows.length === 0 ? html`<${Empty} icon="list" title=${biz.txnCount ? 'Nothing matches these filters' : 'No transactions yet'}>${biz.txnCount ? 'Try a different search, or clear the filters.' : html`Upload a bank statement (PDF or CSV) under <a href=${href(bid, 'documents')}>Documents</a> to get started.`}<//>` : html`
+      ${!data ? html`<div class="loading">Loading…</div>` : rows.length === 0 ? html`<${Empty} icon="list" title=${biz.txnCount ? 'Nothing matches these filters' : 'No transactions yet'}>${biz.txnCount ? 'Try a different search, or clear the filters.' : !ctx.can('upload_documents') ? 'Transactions appear here after statements are imported.' : html`Upload a bank statement (PDF or CSV) under <a href=${href(bid, 'documents')}>Documents</a> to get started.`}<//>` : html`
       <div class="table-wrap fill"><table class="table txns">
         <thead><tr>
-          <th class="chk"><input type="checkbox" checked=${allSel} onChange=${() => setSel(allSel ? new Set() : new Set(rows.map((r) => r.id)))} aria-label="Select all on this page" /></th>
+          ${editable && html`<th class="chk"><input type="checkbox" checked=${allSel} onChange=${() => setSel(allSel ? new Set() : new Set(rows.map((r) => r.id)))} aria-label="Select all on this page" /></th>`}
           <th ...${sortProps('date')}>Date${arrow('date')}</th>
           <th ...${sortProps('payee')}>Description${arrow('payee')}</th>
           <th ...${sortProps('category')}>Category${arrow('category')}</th>
@@ -285,12 +287,12 @@ export function Transactions({ ctx, query }) {
           <th ...${sortProps('amount')}>Amount${arrow('amount')}</th>
         </tr></thead>
         <tbody>${rows.map((t) => html`<tr key=${t.id} id=${`txn-${t.id}`} class=${'click' + (open === t.id ? ' selected' : '')} onClick=${() => setOpen(t.id)}>
-          <td class="chk" onClick=${(e) => e.stopPropagation()}><input type="checkbox" checked=${sel.has(t.id)} onChange=${() => toggle(t.id)} aria-label=${`Select ${t.payee}`} /></td>
+          ${editable && html`<td class="chk" onClick=${(e) => e.stopPropagation()}><input type="checkbox" checked=${sel.has(t.id)} onChange=${() => toggle(t.id)} aria-label=${`Select ${t.payee}`} /></td>`}
           <td class="date">${shortDate(t.date)}</td>
           <td class="desc"><div class="desc-in"><span class="payee" title=${t.description}>${t.payee || t.description}</span>${t.method && t.method !== 'Other' ? html`<span class="method">${t.method}</span>` : ''}${t.needs_review ? html`<span class="badge warn">Review</span>` : ''}${t.note ? html`<span class="note-dot" title=${t.note} aria-label="Has a note"><${Icon} name="pencil" size=${12} /></span>` : ''}</div>
             <div class="sub-line"><span class="nowrap">${shortDate(t.date)}</span><span class="sub-cat">${t.is_split ? html`<${CatChip} split=${t.split_count} />` : html`<${CatChip} cat=${byId.get(t.category_id)} />`}</span></div></td>
           <td class="cat" onClick=${(e) => e.stopPropagation()}>
-            ${t.is_split ? html`<button class="cellbtn" onClick=${() => setOpen(t.id)}><${CatChip} split=${t.split_count} /></button>` : html`<${CategoryPicker} cats=${cats} types=${types} value=${t.category_id} onChange=${(id) => setCat(t.id, id)}><button class="cellbtn" aria-label=${`Category: ${byId.get(t.category_id)?.name || 'Uncategorized'}. Change`}><${CatChip} cat=${byId.get(t.category_id)} /></button><//>`}
+            ${!editable ? html`<${CatChip} cat=${byId.get(t.category_id)} split=${t.is_split ? t.split_count : undefined} />` : t.is_split ? html`<button class="cellbtn" onClick=${() => setOpen(t.id)}><${CatChip} split=${t.split_count} /></button>` : html`<${CategoryPicker} cats=${cats} types=${types} value=${t.category_id} onChange=${(id) => setCat(t.id, id)}><button class="cellbtn" aria-label=${`Category: ${byId.get(t.category_id)?.name || 'Uncategorized'}. Change`}><${CatChip} cat=${byId.get(t.category_id)} /></button><//>`}
           </td>
           <td class="acct muted">${t.account_last4 ? '••' + t.account_last4 : t.account_name}</td>
           <td class=${'num amt' + (t.amount > 0 ? ' pos' : '')}>${money(t.amount)}${catFiltered && t.is_split ? html`<div class="matched">${money(t.matched)} in this category</div>` : ''}</td>

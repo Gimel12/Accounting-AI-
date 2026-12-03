@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Builds "Cuadra Books.app" in the project folder: a double-clickable launcher that
+# Builds "Nexgen_accounting.app" in the project folder: a double-clickable launcher that
 # starts the local server if it is not running yet and opens it in the browser.
 # Run again after moving the project folder or reinstalling Node.
 set -e
 ROOT="${0:A:h:h}"
-APP="$ROOT/Cuadra Books.app"
+APP="$ROOT/Nexgen_accounting.app"
 NODE="$(command -v node || true)"
 [[ -z "$NODE" ]] && { echo "Node.js was not found. Install Node 22 or newer first."; exit 1; }
 
@@ -15,11 +15,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>Cuadra Books</string>
-  <key>CFBundleDisplayName</key><string>Cuadra Books</string>
-  <key>CFBundleIdentifier</key><string>local.cuadra.books</string>
-  <key>CFBundleVersion</key><string>1.0.0</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleName</key><string>Nexgen_accounting</string>
+  <key>CFBundleDisplayName</key><string>Nexgen_accounting</string>
+  <key>CFBundleIdentifier</key><string>local.nexgen.accounting</string>
+  <key>CFBundleVersion</key><string>2.0.0</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>launcher</string>
   <key>CFBundleIconFile</key><string>icon</string>
@@ -34,16 +34,16 @@ cat > "$APP/Contents/MacOS/launcher" <<LAUNCHER
 ROOT="$ROOT"
 PORT=4780
 URL="http://localhost:\$PORT"
-running() { /usr/bin/curl -s -m 1 "http://127.0.0.1:\$PORT/api/app" 2>/dev/null | /usr/bin/grep -q "Cuadra Books"; }
-alert() { /usr/bin/osascript -e "display alert \"Cuadra Books\" message \"\$1\"" >/dev/null 2>&1; }
+running() { /usr/bin/curl -fsS -m 1 "http://127.0.0.1:\$PORT/api/auth/session" 2>/dev/null | /usr/bin/grep -q '"user":'; }
+alert() { /usr/bin/osascript -e "display alert \"Nexgen_accounting\" message \"\$1\"" >/dev/null 2>&1; }
 
 if running; then /usr/bin/open "\$URL"; exit 0; fi
 
 NODE=""
 for c in "$NODE" "\$HOME/.local/bin/node" /opt/homebrew/bin/node /usr/local/bin/node; do [[ -x "\$c" ]] && { NODE="\$c"; break; }; done
 [[ -z "\$NODE" ]] && NODE="\$(/bin/zsh -lc 'command -v node' 2>/dev/null | /usr/bin/tail -1)"
-if [[ -z "\$NODE" || ! -x "\$NODE" ]]; then alert "Node.js was not found on this Mac. Install Node 22 or newer, then open Cuadra Books again."; exit 1; fi
-if [[ ! -f "\$ROOT/server/index.js" ]]; then alert "The Cuadra Books folder was moved. Run scripts/make-app.sh inside it to rebuild this launcher."; exit 1; fi
+if [[ -z "\$NODE" || ! -x "\$NODE" ]]; then alert "Node.js was not found on this Mac. Install Node 22 or newer, then open Nexgen_accounting again."; exit 1; fi
+if [[ ! -f "\$ROOT/server/index.js" ]]; then alert "The Nexgen_accounting folder was moved. Run scripts/make-app.sh inside it to rebuild this launcher."; exit 1; fi
 
 /bin/mkdir -p "\$ROOT/data"
 cd "\$ROOT"
@@ -51,7 +51,7 @@ cd "\$ROOT"
 disown
 
 for i in {1..40}; do running && { /usr/bin/open "\$URL"; exit 0; }; /bin/sleep 0.25; done
-alert "Cuadra Books did not start. Details are in data/server.log inside the Cuadra Books folder."
+alert "Nexgen_accounting did not start. Details are in data/server.log inside the Nexgen_accounting folder."
 exit 1
 LAUNCHER
 chmod +x "$APP/Contents/MacOS/launcher"

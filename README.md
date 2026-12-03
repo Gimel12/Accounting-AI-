@@ -1,9 +1,9 @@
-# Cuadra Books
+# Nexgen_accounting
 
-Private bookkeeping for several businesses, running on your own computer. Drop in bank
-statements, answer the review queue, and read a Profit & Loss, Balance Sheet and cash
-flow you can hand to an accountant. No account and no cloud: the books never leave this
-computer, unless you switch on the optional AI assistant with your own Claude API key.
+Bookkeeping for accountants and their clients. The accountant creates businesses,
+reviews bank statement imports and controls each client’s access. Clients sign in
+with their own username and password and can see only their assigned businesses.
+The books, original statements and login records live on the host running the app.
 
 ## Open it
 
@@ -11,11 +11,12 @@ For a fresh checkout, install dependencies and start the app:
 
 ```bash
 npm ci
+python3 -c 'from getpass import getpass; print(getpass("Accountant password: "))' | node server/provision.js --data ./data accountant your-username
 npm start
 ```
 
-Open http://localhost:4780. On macOS, run `scripts/make-app.sh` to create
-**Cuadra Books.app**, then double-click it (or drag it to the Dock). The launcher
+Use a password of at least 12 characters for the first accountant. Open http://localhost:4780 and sign in. On macOS, run `scripts/make-app.sh` to create
+**Nexgen_accounting.app**, then double-click it (or drag it to the Dock). The launcher
 starts the app if needed and opens it in your browser. Each checkout starts with
 empty books; statement files, business data and API settings are kept locally and
 are excluded from this repository.
@@ -29,6 +30,20 @@ scripts/autostart.sh install      # optional: start at login and keep it running
 
 Requires Node 22.13 or newer. The app listens only on this machine (127.0.0.1).
 If the folder is moved or Node is reinstalled, rebuild the launcher with `scripts/make-app.sh`.
+
+For a hosted installation, keep the app on loopback behind an HTTPS reverse proxy.
+Set `NEXGEN_PUBLIC_ORIGIN` to the public HTTPS origin, forward the browser’s original
+`Origin` header, and let the application handle sign-in. The public origin enables
+secure session cookies. Keep the host’s shutdown route (`/api/quit`) private.
+
+## Client access
+
+1. Sign in as the accountant and create the client’s business from the business switcher.
+2. Open **Client access**, create a login and select the business or businesses the client can see.
+3. An assigned business starts with read access. Grant individual permissions for statement uploads or deletions, transaction edits, categories, categorization rules, payees, accounts, and journal entries.
+4. Give the client their username, password and the address of your sign-in page. Return to **Client access** to change permissions, reset a password or disable access.
+
+Backups, the AI assistant, business administration and client access management are accountant-only.
 
 ## Daily use
 
@@ -51,7 +66,7 @@ when the last backup was made.
 
 ## AI assistant
 
-The round button at the bottom right opens a chat with an assistant that knows the books
+For the accountant, the round button at the bottom right opens a chat with an assistant that knows the books
 of the business on screen. Ask in plain words ("how did we do this quarter?", "who did we
 pay more than $600?"), or tell it what to do ("put every Uber trip under Travel, always",
 "rename AMZN Mktp to Amazon", "split the loan payment into principal and interest"). It
@@ -65,7 +80,7 @@ the books, and open the right page next to the chat. `Cmd K` opens and closes it
 key, and chooses the model: Claude Fable 5.2 by default, or Claude Opus 5.5 at about half
 the cost. You pay Anthropic for what you use; there is no other charge.
 
-**What leaves this computer.** While the assistant is off, nothing does. While it is on,
+**Assistant data.** When the accountant enables the assistant and uses it,
 your messages and whatever the assistant looks up to answer them (transactions, payees,
 totals, category and account names) are sent to Anthropic's Claude API over an encrypted
 connection. Statement files are never sent. The key is kept in `data/assistant.json`,
@@ -116,18 +131,20 @@ matter against the reports.
 
 ## Your data and backups
 
-Everything lives in the `data` folder: `cuadra.db` (all businesses) and `uploads/`
-(the original statement files). The folder is git-ignored on purpose.
+The `data` folder holds `cuadra.db` (the books), `uploads/` (the original statements),
+and `access.sqlite` (users, permission grants, and sessions). The folder is git-ignored on purpose.
 
 Backups are automatic: when the app starts, every few hours while you work, before
 anything is deleted, before a restore and before an app update. They are kept in
 `data/backups` and can be restored from **Settings → Backups**. That protects against
-mistakes, not against losing the computer: use **Download everything (.zip)** now and
-then and keep the file on another drive or cloud folder. Time Machine also covers the
-`data` folder.
+accidental bookkeeping changes. A host or disk failure can also destroy these local copies.
+The accountant can export the books and statements with **Download everything (.zip)**.
+A full host recovery also needs a separate copy of the identity database and configuration.
 
 To restore a downloaded zip by hand: quit the app, replace `data/cuadra.db` with the one
 in the zip, put its `uploads` folder next to it, and start the app again.
+Client access is managed separately from accounting snapshots. If you restore books
+from before version 2.0, review the businesses and reassign client access in **Client access**.
 
 ## Accounting conventions
 
@@ -145,8 +162,7 @@ in the zip, put its `uploads` folder next to it, and start the app again.
 
 ## What it does not do
 
-No bank connection (statements are uploaded), no invoicing, payroll, bill pay or sales
-tax filing, no multi-user access, and it does not prepare tax returns. Reports are
+The app supports statement-based bookkeeping. Bank feeds, invoicing, payroll, bill pay, sales tax filing and tax return preparation are outside its scope. Reports are
 working papers: have a tax professional review them before filing. The AI assistant is
 optional; everything else works without it and without the internet.
 

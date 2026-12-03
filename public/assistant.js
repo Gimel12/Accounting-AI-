@@ -217,7 +217,7 @@ export function Assistant({ ctx, route, open, setOpen }) {
   const [history, setHistory] = useState(null);
   const stop = useRef(null); const list = useRef(); const input = useRef(); const stick = useRef(true);
   const dirty = useRef(false); const reloadTimer = useRef(null); const current = useRef(bid);
-  const chatKey = `cuadra.chat.${bid}`;
+  const chatKey = `nexgen.${ctx.user.id}.chat.${bid}`;
 
   // Each business has its own conversation, and its own copy of this component (it is keyed by
   // business). Leaving a business stops the turn in progress: its replies must not land on,
@@ -273,7 +273,7 @@ export function Assistant({ ctx, route, open, setOpen }) {
       accepted = true; // from here on the message is part of the saved conversation
       await readEvents(res, (event, data) => { if (current.current !== bid) return; if (event === 'done') finished = true; onEvent(event, data); });
     } catch (e) {
-      if (e.name !== 'AbortError') toast(e instanceof TypeError ? 'Cuadra Books is not answering. Check that the app is still running, then try again.' : e.message, 'error');
+      if (e.name !== 'AbortError') toast(e instanceof TypeError ? 'Nexgen_accounting is not answering. Check that the app is still running, then try again.' : e.message, 'error');
     }
     if (current.current === bid) {
       // If the stream ended any other way than with its closing event, the saved conversation is the truth.

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
 import { ROOT, PORT, HOST, VERSION, DATA_DIR } from './config.js';
-import { all, get, run, tx, createBusiness, logActivity, closeDb, UPLOAD_DIR, BACKUP_DIR, SCHEMA_VERSION } from './db.js';
+import { all, get, run, tx, createBusiness, logActivity, closeDb, actor, UPLOAD_DIR, BACKUP_DIR, SCHEMA_VERSION } from './db.js';
 import { importStatement, deleteStatement, continuity, refreshOpening, removeStoredFile, refreshPayees, ImportError } from './import.js';
 import { categorize, loadContext, recategorize, rememberPayee, relinkRules } from './categorize.js';
 import { profitAndLoss, balanceSheet, cashFlow, buildColumns, payees, overview, workbook, longDate, openingOf } from './reports.js';
@@ -12,6 +12,8 @@ import { createBackup, listBackups, restoreBackup, fullBackupZip, lastBackup } f
 import { xlsx } from './xlsx.js';
 import { TYPE_LABELS } from './categories.js';
 import { registerAssistant } from './assistant.js';
+
+import { authorize, principal, registerAuth, requirePermission, hasPermission, forgetBusiness, PUBLIC_ORIGIN } from './auth.js';
 
 const PUBLIC = join(ROOT, 'public');
 const MAX_BODY = 30 * 1024 * 1024;
@@ -29,13 +31,13 @@ const bad = (msg, status = 400) => { throw new HttpError(status, msg); };
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
-async function readBody(req) {
+async function readBody(req, limit = MAX_BODY) {
   const chunks = []; let size = 0;
-  for await (const c of req) { size += c.length; if (size > MAX_BODY) bad('That file is too large (30 MB max).', 413); chunks.push(c); }
+  for await (const c of req) { size += c.length; if (size > limit) bad(limit === MAX_BODY ? 'That file is too large (30 MB max).' : 'Request too large.', 413); chunks.push(c); }
   return Buffer.concat(chunks);
 }
-async function readJson(req) {
-  const b = await readBody(req);
+async function readJson(req, limit) {
+  const b = await readBody(req, limit);
   if (!b.length) return {};
   let v; try { v = JSON.parse(b.toString('utf8')); } catch { bad('The request could not be understood.'); }
   if (!v || typeof v !== 'object' || Array.isArray(v)) bad('The request could not be understood.');
@@ -77,13 +79,23 @@ const routes = [];
 function on(method, path, handler, { quiet = false } = {}) {
   const keys = [];
   const re = new RegExp(`^${path.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; })}$`);
-  routes.push({ method, re, keys, handler, quiet });
+  routes.push({ method, path, re, keys, handler, quiet });
 }
 /** Routes under /api/b/:bid receive the business, already checked. */
 const onB = (method, path, handler, opts) => on(method, `/api/b/:bid${path}`, (c) => {
   const business = get('SELECT * FROM businesses WHERE id=?', Number(c.params.bid) || 0);
   if (!business) bad('Business not found', 404);
-  return handler({ ...c, bid: business.id, business });
+  const authorizeBusiness = () => {
+    const user = c.reauthorize();
+    // An administrator may replace the books while an upload is being read or parsed.
+    if (get('SELECT tenant_key FROM businesses WHERE id=?', business.id)?.tenant_key !== business.tenant_key) bad('This business changed. Reload and try again.', 409);
+    return user;
+  };
+  return handler({ ...c, bid: business.id, business, authorizeBusiness,
+    json: async () => { const body = await c.json(); authorizeBusiness(); return body; },
+    need: permission => requirePermission(authorizeBusiness(), business.id, permission),
+    can: permission => hasPermission(authorizeBusiness(), business.id, permission),
+  });
 }, opts);
 
 let assistant = null; // set where the assistant's routes are registered
@@ -103,8 +115,24 @@ function findRoute(method, pathname) {
 
 async function api(req, res, url) {
   const { route, params } = findRoute(req.method, url.pathname);
-  let body;
-  const out = await route.handler({ req, res, q: url.searchParams, params, json: async () => (body ??= await readJson(req)), raw: () => readBody(req) });
+  const c = { req, res, q: url.searchParams, params, user: null };
+  c.reauthorize = () => {
+    c.user = principal(req);
+    authorize(c.user, route, params);
+    return c.user;
+  };
+  c.reauthorize();
+  // Finish reading structured writes before resolving row IDs. Otherwise a slow request
+  // could retain an object that was removed or replaced in another business meanwhile.
+  const upload = route.method === 'POST' && route.path === '/api/b/:bid/documents';
+  let body = {};
+  if (['POST', 'PUT', 'PATCH'].includes(route.method) && !upload) {
+    body = await readJson(req, route.path.startsWith('/api/auth/') ? 4096 : 1024 * 1024);
+    c.reauthorize();
+  }
+  c.json = async () => body;
+  c.raw = async () => { const bytes = await readBody(req); c.reauthorize(); return bytes; };
+  const out = await actor.run(c.user?.username || null, () => route.handler(c));
   if (req.method !== 'GET' && !route.quiet) markChanged();
   if (out === STREAMED) return undefined;
   return out && out.__file ? sendFile(res, out) : send(res, 200, out ?? { ok: true });
@@ -121,7 +149,8 @@ async function callApi(method, path, { query = {}, body } = {}) {
   if (url.pathname !== path) bad('Not found', 404);
   for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
   const { route, params } = findRoute(method, url.pathname);
-  const out = await route.handler({ req: null, res: null, q: url.searchParams, params, json: async () => body ?? {}, raw: async () => Buffer.alloc(0) });
+  const internalAccountant = {role:'accountant', grants:[]};
+  const out = await route.handler({ req: null, res: null, user:internalAccountant, reauthorize: () => internalAccountant, q: url.searchParams, params, json: async () => body ?? {}, raw: async () => Buffer.alloc(0) });
   if (method !== 'GET' && !route.quiet) markChanged();
   return out ?? { ok: true };
 }
@@ -132,9 +161,10 @@ async function callApi(method, path, { query = {}, body } = {}) {
 function accountWithBalance(a) {
   const t = get('SELECT COALESCE(SUM(amount),0) s, COUNT(*) n, MAX(date) last FROM transactions WHERE account_id=?', a.id);
   const j = get("SELECT COALESCE(SUM(debit-credit),0) s FROM journal_lines WHERE kind='account' AND ref_id=?", a.id);
-  return { ...a, balance: openingOf(a).amount + t.s + j.s, txnCount: t.n, lastDate: t.last };
+  const statementCount = get('SELECT COUNT(*) n FROM statements WHERE account_id=?', a.id).n;
+  return { ...a, statementCount, balance: openingOf(a).amount + t.s + j.s, txnCount: t.n, lastDate: t.last };
 }
-function businessSummary(b) {
+function businessSummary({tenant_key: _privateKey, ...b}) {
   const accounts = all('SELECT * FROM accounts WHERE business_id=? ORDER BY id', b.id).map(accountWithBalance);
   const s = get('SELECT COUNT(*) n, COALESCE(SUM(needs_review),0) review, MIN(date) first, MAX(date) last FROM transactions WHERE business_id=?', b.id);
   const uncategorized = get('SELECT COUNT(DISTINCT txn_id) n FROM ledger WHERE business_id=? AND category_id IS NULL', b.id).n;
@@ -142,8 +172,11 @@ function businessSummary(b) {
 }
 const theBusiness = (id) => get('SELECT * FROM businesses WHERE id=?', Number(id) || 0) || bad('Business not found', 404);
 
-on('GET', '/api/app', () => ({ name: 'Cuadra Books', version: VERSION, schema: SCHEMA_VERSION, dataDir: DATA_DIR, backupDir: BACKUP_DIR, node: process.version, lastBackup: lastBackup() }));
-on('GET', '/api/businesses', () => all('SELECT * FROM businesses ORDER BY id').map(businessSummary));
+registerAuth(on);
+on('GET', '/api/app', () => ({ name: 'Nexgen_accounting', version: VERSION, schema: SCHEMA_VERSION, dataDir: DATA_DIR, backupDir: BACKUP_DIR, node: process.version, lastBackup: lastBackup() }));
+on('GET', '/api/businesses', c => all('SELECT * FROM businesses ORDER BY id')
+  .filter(b => c.user.role === 'accountant' || c.user.grants.some(g => g.business_id === b.id))
+  .map(businessSummary));
 on('POST', '/api/businesses', async (c) => {
   const b = await c.json(); const name = text(b.name, 120);
   if (!name) bad('Give the business a name.');
@@ -165,6 +198,7 @@ on('PATCH', '/api/businesses/:id', async (c) => {
 on('DELETE', '/api/businesses/:id', (c) => {
   const b = theBusiness(c.params.id);
   const backup = createBackup('before-delete');
+  forgetBusiness(b.tenant_key);
   run('DELETE FROM businesses WHERE id=?', b.id);
   // Original statements are set aside rather than destroyed, in case the backup is ever restored.
   const dir = join(UPLOAD_DIR, String(b.id));
@@ -221,6 +255,8 @@ onB('DELETE', '/accounts/:id', (c) => {
   assertOpen(c.business, get('SELECT MIN(date) d FROM transactions WHERE account_id=?', a.id).d, a.opening_balance ? a.opening_date || ALWAYS : null);
   const files = all('SELECT stored_name FROM statements WHERE account_id=?', a.id);
   const n = get('SELECT COUNT(*) n FROM transactions WHERE account_id=?', a.id).n;
+  if (files.length) c.need('delete_documents');
+  if (n) c.need('edit_transactions');
   createBackup('before-delete');
   tx(() => { run('DELETE FROM accounts WHERE id=?', a.id); logActivity(c.bid, 'account', `Deleted account ${a.name} and its ${plural(n, 'transaction')}`); });
   for (const f of files) removeStoredFile(c.bid, f.stored_name);
@@ -235,9 +271,11 @@ const validCategory = (bid, id) => (id == null || id === '' ? null : (get('SELEC
 onB('GET', '/categories', (c) => {
   const from = isDate(c.q.get('from')) ? c.q.get('from') : '0000-01-01'; const to = isDate(c.q.get('to')) ? c.q.get('to') : '9999-12-31';
   const stats = new Map(all('SELECT category_id id, COUNT(*) n, SUM(amount) s FROM ledger WHERE business_id=? AND date>=? AND date<=? GROUP BY category_id', c.bid, from, to).map((r) => [r.id, r]));
+  const used = new Set(all('SELECT DISTINCT category_id id FROM ledger WHERE business_id=? AND category_id IS NOT NULL', c.bid).map(row => row.id));
+  const ruleCategories = new Set(all('SELECT DISTINCT category_id id FROM rules WHERE business_id=?', c.bid).map(row => row.id));
   return {
     types: TYPE_LABELS,
-    categories: all('SELECT * FROM categories WHERE business_id=? ORDER BY sort, id', c.bid).map((x) => ({ ...x, count: stats.get(x.id)?.n || 0, total: stats.get(x.id)?.s || 0 })),
+    categories: all('SELECT * FROM categories WHERE business_id=? ORDER BY sort, id', c.bid).map((x) => ({ ...x, hasTxnDependencies: used.has(x.id), hasRuleDependencies: ruleCategories.has(x.id), count: stats.get(x.id)?.n || 0, total: stats.get(x.id)?.s || 0 })),
     uncategorized: { n: stats.get(null)?.n || 0, s: stats.get(null)?.s || 0 },
   };
 });
@@ -271,6 +309,8 @@ onB('DELETE', '/categories/:id', (c) => {
   const used = get('SELECT COUNT(*) n, MIN(date) first FROM ledger WHERE category_id=?', cat.id);
   const rules = get('SELECT COUNT(*) n FROM rules WHERE category_id=?', cat.id).n;
   if ((used.n || rules) && !c.q.get('force')) bad(`${plural(used.n, 'transaction')} and ${plural(rules, 'rule')} use this category. The transactions will become uncategorized and the rules will be deleted.`, 409);
+  if (used.n) c.need('edit_transactions');
+  if (rules) c.need('manage_rules');
   assertOpen(c.business, used.first);
   tx(() => {
     run("UPDATE transactions SET category_id=NULL, needs_review=1, cat_source='none', rule_id=NULL WHERE category_id=?", cat.id);
@@ -376,6 +416,7 @@ onB('POST', '/transactions', async (c) => {
 });
 onB('POST', '/transactions/bulk', async (c) => {
   const b = await c.json();
+  if (b.remember) c.need('manage_rules');
   const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Boolean))].slice(0, 5000);
   const rows = ids.map((id) => get('SELECT id, date, payee, is_split FROM transactions WHERE id=? AND business_id=?', id, c.bid)).filter(Boolean);
   if (!rows.length) bad('Select at least one transaction.');
@@ -496,6 +537,7 @@ onB('POST', '/payees/rename', async (c) => {
   if (from === to) bad('That is already the name.');
   const rows = all('SELECT bank_payee FROM transactions WHERE business_id=? AND payee = ? COLLATE NOCASE', c.bid, from);
   if (!rows.length) bad('No transactions have that payee.', 404);
+  if (get("SELECT 1 AS used FROM rules WHERE business_id=? AND field='payee' AND op='equals' AND pattern=? COLLATE NOCASE", c.bid, from)) c.need('manage_rules');
   tx(() => {
     run('UPDATE transactions SET payee=? WHERE business_id=? AND payee = ? COLLATE NOCASE', to, c.bid, from);
     // Remember it, so the next statement uses the new name too.
@@ -527,7 +569,7 @@ onB('POST', '/rules', async (c) => {
   const v = ruleFromBody(c.bid, await c.json());
   return tx(() => {
     const id = Number(run('INSERT INTO rules (business_id, field, op, pattern, direction, category_id, needs_review, note, priority) VALUES (?,?,?,?,?,?,?,?,?)', c.bid, ...v).lastInsertRowid);
-    const changed = recategorize(c.bid);
+    const changed = c.can('edit_transactions') ? recategorize(c.bid) : 0;
     logActivity(c.bid, 'rule', `Added a rule: ${v[0]} ${v[1]} “${v[2]}” → ${catName(v[4])} (${plural(changed, 'transaction')} updated)`);
     return { id, changed };
   });
@@ -536,7 +578,7 @@ onB('PATCH', '/rules/:id', async (c) => {
   const r = theRule(c); const v = ruleFromBody(c.bid, { ...r, ...(await c.json()) });
   return tx(() => {
     run('UPDATE rules SET field=?, op=?, pattern=?, direction=?, category_id=?, needs_review=?, note=?, priority=? WHERE id=?', ...v, r.id);
-    const changed = recategorize(c.bid);
+    const changed = c.can('edit_transactions') ? recategorize(c.bid) : 0;
     logActivity(c.bid, 'rule', `Changed the rule for “${v[2]}” (${plural(changed, 'transaction')} updated)`);
     return { id: r.id, changed };
   });
@@ -545,12 +587,15 @@ onB('DELETE', '/rules/:id', (c) => {
   const r = theRule(c);
   return tx(() => {
     run('DELETE FROM rules WHERE id=?', r.id);
-    const changed = recategorize(c.bid);
+    const changed = c.can('edit_transactions') ? recategorize(c.bid) : 0;
     logActivity(c.bid, 'rule', `Deleted the rule for “${r.pattern}” (${plural(changed, 'transaction')} updated)`);
     return { ok: true, changed };
   });
 });
-onB('POST', '/rules/apply', (c) => ({ changed: tx(() => recategorize(c.bid)) }));
+onB('POST', '/rules/apply', (c) => {
+  c.need('edit_transactions');
+  return { changed: tx(() => recategorize(c.bid)) };
+});
 
 // ---------------------------------------------------------------------------
 // Documents (statements)
@@ -565,13 +610,15 @@ onB('GET', '/documents', (c) => {
 onB('POST', '/documents', async (c) => {
   const filename = text(c.q.get('filename') || 'statement', 200).replace(/[\\/\u0000-\u001f]/g, '_') || 'statement';
   const bytes = await c.raw();
+  c.authorizeBusiness();
   if (!bytes.length) bad('The file is empty.');
-  try { return await importStatement(c.bid, filename, bytes, { accountId: Number(c.q.get('account')) || null, flip: c.q.get('flip') === '1', reviewAll: c.q.get('reviewAll') === '1' }); }
+  try { return await importStatement(c.bid, filename, bytes, { checkAccess: c.authorizeBusiness, accountId: Number(c.q.get('account')) || null, flip: c.q.get('flip') === '1', reviewAll: c.q.get('reviewAll') === '1' }); }
   catch (e) { if (e instanceof ImportError) bad(e.message, 422); throw e; }
 });
 onB('GET', '/documents/:id/file', async (c) => {
   const s = theStatement(c);
   const buf = await readFile(join(UPLOAD_DIR, String(c.bid), s.stored_name)).catch(() => bad('The original file is no longer on this computer.', 404));
+  c.authorizeBusiness();
   const ext = extname(s.stored_name);
   return file(buf, MIME[ext] || 'application/octet-stream', s.filename, ext === '.pdf');
 });
@@ -655,7 +702,7 @@ function bsCsv(b, r) {
   return L.join('\n');
 }
 
-onB('GET', '/overview', (c) => overview(c.bid, today()));
+onB('GET', '/overview', (c) => overview(c.bid, today(), { includeBackup: c.user.role === 'accountant' }));
 onB('GET', '/reports/pnl', (c) => {
   const r = profitAndLoss(c.bid, reportRange(c.q));
   return c.q.get('format') === 'csv' ? file(pnlCsv(c.business, r), MIME['.csv'], `${c.business.name} - Profit and Loss ${r.from} to ${r.to}.csv`) : r;
@@ -708,7 +755,7 @@ on('POST', '/api/backups/restore', async (c) => {
   for (const b of all('SELECT id FROM businesses')) logActivity(b.id, 'settings', `Restored the books from the backup of ${when}`);
   return r;
 });
-on('GET', '/api/backups/download', () => file(fullBackupZip(), 'application/zip', `Cuadra Books backup ${today()}.zip`));
+on('GET', '/api/backups/download', () => file(fullBackupZip(), 'application/zip', `Nexgen_accounting backup ${today()}.zip`));
 on('POST', '/api/quit', () => { setTimeout(() => shutdown('quit requested from the app'), 150); return { ok: true }; }, { quiet: true });
 
 // ---------------------------------------------------------------------------
@@ -723,11 +770,13 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    // Local-only app: refuse requests that come through another host name or from another site.
     const host = (req.headers.host || '').replace(/:\d+$/, '');
-    if (HOST === '127.0.0.1' && !LOCAL_HOSTS.includes(host)) bad('Forbidden', 403);
+    const publicHost = PUBLIC_ORIGIN && new URL(PUBLIC_ORIGIN).host;
+    if (HOST === '127.0.0.1' && !LOCAL_HOSTS.includes(host) && req.headers.host !== publicHost) bad('Forbidden', 403);
     const origin = req.headers.origin;
-    if (origin && req.method !== 'GET' && (() => { try { return new URL(origin).host !== req.headers.host; } catch { return true; } })()) bad('Forbidden', 403);
+    // The reverse proxy may preserve the public Host or replace it with localhost.
+    const expectedOrigin = PUBLIC_ORIGIN || ('http://' + req.headers.host);
+    if (origin && req.method !== 'GET' && origin !== expectedOrigin) bad('Forbidden', 403);
 
     if (url.pathname.startsWith('/api/')) {
       // Browsers say where a request comes from. Another site must not reach the books, not even to read or to trigger a download.
@@ -739,19 +788,19 @@ const server = createServer(async (req, res) => {
     let p = normalize(decodeURIComponent(url.pathname));
     if (p === '/' || !extname(p)) p = '/index.html';
     const full = join(PUBLIC, p);
-    if (!full.startsWith(PUBLIC)) bad('Forbidden', 403);
+    if (!full.startsWith(PUBLIC + '/')) bad('Forbidden', 403);
     const buf = await readFile(full).catch(() => null);
     if (!buf) bad('Not found', 404);
     send(res, 200, buf, { 'Content-Type': MIME[extname(full)] || 'application/octet-stream' });
   } catch (e) {
-    if (!(e instanceof HttpError)) console.error(new Date().toISOString(), req.method, req.url, e);
-    if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong inside the app. Nothing was changed. If it keeps happening, restart Cuadra Books.' });
+    if (!e.status || e.status >= 500) console.error(new Date().toISOString(), req.method, req.url, e);
+    if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong inside the app. Nothing was changed. If it keeps happening, restart Nexgen_accounting.' });
     else res.end();
   }
 });
 
 function shutdown(reason) {
-  console.log(`Stopping Cuadra Books (${reason}).`);
+  console.log(`Stopping Nexgen_accounting (${reason}).`);
   server.close();
   try { if (dirty) createBackup('auto'); } catch (e) { console.error('Backup on exit failed:', e.message); }
   closeDb();
@@ -763,7 +812,7 @@ process.on('uncaughtException', (e) => console.error(new Date().toISOString(), '
 process.on('unhandledRejection', (e) => console.error(new Date().toISOString(), 'Unexpected error:', e));
 
 server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is already in use. Cuadra Books is probably running already: open http://localhost:${PORT}`);
+  if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is already in use. Nexgen_accounting is probably running already: open http://localhost:${PORT}`);
   else console.error(e);
   process.exit(1);
 });
@@ -777,7 +826,7 @@ server.listen(PORT, HOST, () => {
     const last = lastBackup(); const hasData = get('SELECT COUNT(*) n FROM businesses').n > 0;
     if (hasData && (!last || Date.now() - Date.parse(last.createdAt) > 12 * 3600e3)) createBackup('startup');
   } catch (e) { console.error('Startup housekeeping failed:', e.message); }
-  console.log(`Cuadra Books ${VERSION} running at http://localhost:${PORT} (data in ${DATA_DIR})`);
+  console.log(`Nexgen_accounting ${VERSION} running at http://localhost:${PORT} (data in ${DATA_DIR})`);
 });
 
 // A fresh copy every few hours while there are unsaved changes.

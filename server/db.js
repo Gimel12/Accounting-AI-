@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DATA_DIR, UPLOAD_DIR, BACKUP_DIR, DB_PATH } from './config.js';
 import { DEFAULT_CATEGORIES } from './categories.js';
@@ -185,6 +185,14 @@ const MIGRATIONS = [
   `),
   // 5 — keep an explicit full-review request until a person confirms it.
   (d) => d.exec(`ALTER TABLE transactions ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0;`),
+  // 6 — client grants bind to a persistent business identity, even if SQLite reuses a row ID.
+  (d) => d.exec(`
+    ALTER TABLE businesses ADD COLUMN tenant_key TEXT;
+    UPDATE businesses SET tenant_key=lower(hex(randomblob(16)));
+    CREATE UNIQUE INDEX businesses_tenant_key ON businesses(tenant_key);
+    CREATE TRIGGER assign_tenant_key AFTER INSERT ON businesses WHEN NEW.tenant_key IS NULL
+      BEGIN UPDATE businesses SET tenant_key=lower(hex(randomblob(16))) WHERE id=NEW.id; END;
+  `),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -195,13 +203,16 @@ const stamp = () => { const d = new Date(); const p = (n) => String(n).padStart(
 
 function migrate() {
   const current = db.prepare('PRAGMA user_version').get().user_version;
-  if (current > MIGRATIONS.length) throw new Error(`This data was saved by a newer version of Cuadra Books (schema ${current}, this version understands ${MIGRATIONS.length}). Update the app before opening it.`);
+  if (current > MIGRATIONS.length) throw new Error(`This data was saved by a newer version of Nexgen_accounting (schema ${current}, this version understands ${MIGRATIONS.length}). Update the app before opening it.`);
   if (current === MIGRATIONS.length) return;
   const existing = db.prepare("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='businesses'").get();
   if (existing) {
     // Keep a copy of the books exactly as they were before the upgrade touches them.
     mkdirSync(BACKUP_DIR, { recursive: true });
-    db.exec(`VACUUM INTO '${join(BACKUP_DIR, `cuadra-${stamp()}-before-upgrade.db`).replace(/'/g, "''")}'`);
+    const base = join(BACKUP_DIR, `cuadra-${stamp()}-before-upgrade`);
+    let path = base + '.db';
+    for (let i = 2; existsSync(path); i++) path = base + '-' + i + '.db';
+    db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
   }
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');

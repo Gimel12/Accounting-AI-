@@ -206,7 +206,7 @@ function explain(e) {
   if (e instanceof Anthropic.APIError) return { kind: 'rejected', message: api('Anthropic returned an error.') };
   if (e instanceof Anthropic.AnthropicError) { console.error(now(), 'Assistant: a tool request in the reply could not be read, three times in a row.'); return { kind: 'rejected', message: 'Claude’s reply arrived damaged and could not be used. Nothing was changed by that step. Try again.' }; }
   console.error(now(), 'Assistant failed:', e);
-  return { kind: 'internal', message: 'The assistant ran into a problem inside the app. Try again; if it keeps happening, restart Cuadra Books.' };
+  return { kind: 'internal', message: 'The assistant ran into a problem inside the app. Try again; if it keeps happening, restart Nexgen_accounting.' };
 }
 
 /** Check a key with Anthropic. Counting tokens is free and exercises the key, the model and the tools. */

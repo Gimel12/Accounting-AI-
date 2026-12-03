@@ -1,11 +1,14 @@
+import { AuthGate, PasswordModal } from './auth.js';
+import { ClientAccess } from './access.js';
 import { html, render, useState, useEffect, api, useRoute, go, href, shortDate, Icon, Toasts, Dialogs, ErrorBoundary, toast, guard, Modal, Field, Popover } from './lib.js';
 import { Overview, Review, Activity, Settings } from './pages-home.js';
 import { Accounts, Categories, Documents, Rules, Payees, Journal, Dropzone, AccountModal, JournalModal } from './pages-data.js';
 import { Transactions, ManualTxnModal } from './pages-txns.js';
 import { ProfitLoss, BalanceSheet, Insights } from './reports.js';
-import { Assistant, AssistantBoundary, useAssistant } from './assistant.js';
+import { Assistant, AssistantBoundary } from './assistant.js';
 
 const PAGES = {
+  access: { title: 'Client access', comp: ClientAccess },
   home: { title: 'Overview', comp: Overview },
   review: { title: 'Review', comp: Review },
   accounts: { title: 'Accounts', comp: Accounts },
@@ -44,14 +47,21 @@ function BusinessModal({ onClose, onSaved }) {
   <//>`;
 }
 
-function Welcome({ onCreated }) {
-  const [open, setOpen] = useState(false);
+function Welcome({ onCreated, user, logout }) {
+  const [modal, setModal] = useState(null);
+  const [directory, setDirectory] = useState(false);
+  const accountant = user.role === 'accountant';
+  if (directory && accountant) return html`<main><header class="topbar"><button class="btn" onClick=${() => setDirectory(false)}>Back to workspace</button><h1>Client access</h1></header>
+    <div class="content"><${ClientAccess} ctx=${{ businesses: [] }} /></div></main>`;
   return html`<div class="welcome">
     <img class="logo-img" src="/icon.svg" alt="" width="64" height="64" />
-    <h1>Cuadra Books</h1>
-    <p>Private bookkeeping that lives on this computer. Add a business, drop in its bank statements, and get a Profit & Loss and a Balance Sheet you can trust.</p>
-    <button class="btn primary lg" onClick=${() => setOpen(true)}>Add your first business</button>
-    ${open && html`<${BusinessModal} onClose=${() => setOpen(false)} onSaved=${onCreated} />`}
+    <h1>Nexgen_accounting</h1>
+    <p>${accountant ? 'Add a business to start its books, or create a client login and assign a business later.' : 'Your accountant has not assigned a business to this login yet.'}</p>
+    <div class="welcome-actions">${accountant && html`<button class="btn primary lg" onClick=${() => setModal('business')}>Add your first business</button>
+      <button class="btn lg" onClick=${() => setDirectory(true)}>Client access</button>`}</div>
+    <div class="welcome-actions"><button class="btn" onClick=${() => setModal('password')}>Change password</button><button class="btn" onClick=${logout}>Sign out</button></div>
+    ${modal === 'business' && html`<${BusinessModal} onClose=${() => setModal(null)} onSaved=${onCreated} />`}
+    ${modal === 'password' && html`<${PasswordModal} onClose=${() => setModal(null)} />`}
   </div>`;
 }
 
@@ -62,26 +72,31 @@ function NavItem({ bid, page, current, icon, label, sub, count, warn }) {
   </a>`;
 }
 
-function App() {
+function App({ user, logout }) {
+  const accountant = user.role === 'accountant';
+  const pref = name => `nexgen.${user.id}.${name}`;
+  const uploadCache = pref('uploads');
   const route = useRoute();
   const [businesses, setBusinesses] = useState(null);
   const [catData, setCatData] = useState(null);
   const [modal, setModal] = useState(null);
   const [version, setVersion] = useState(0);
-  const [uploadBatches, setUploadBatches] = useState(() => { try { return JSON.parse(sessionStorage.getItem('cuadra.uploads') || '{}'); } catch { return {}; } });
+  const [uploadBatches, setUploadBatches] = useState(() => { try { return JSON.parse(sessionStorage.getItem(uploadCache) || '{}'); } catch { return {}; } });
   const [navOpen, setNavOpen] = useState(false);
-  const [hidden, setHidden] = useState(() => localStorage.getItem('cuadra.nav') === 'hidden');
+  const [hidden, setHidden] = useState(() => localStorage.getItem(pref('nav')) === 'hidden');
   const [down, setDown] = useState(false);
-  const [aiOpen, setAiOpen] = useState(() => localStorage.getItem('cuadra.assistant') === 'open');
-  const ai = useAssistant();
+  const [aiOpen, setAiOpen] = useState(() => localStorage.getItem(pref('assistant')) === 'open');
 
   const loadBiz = () => api('/businesses').then((b) => { setBusinesses(b); setDown(false); }).catch((e) => { if (businesses === null) setDown(e.message); else toast(e.message, 'error'); });
   useEffect(() => { loadBiz(); }, []);
 
-  const saved = Number(localStorage.getItem('cuadra.business'));
+  const saved = Number(localStorage.getItem(pref('business')));
   const bid = businesses?.find((b) => b.id === route.bid)?.id ?? businesses?.find((b) => b.id === saved)?.id ?? businesses?.[0]?.id ?? null;
   const biz = businesses?.find((b) => b.id === bid);
-  const page = PAGES[route.page] ? route.page : 'home';
+  const grants = user.grants?.find(g => g.business_id === bid)?.permissions || [];
+  const can = permission => accountant || grants.includes(permission);
+  const allowed = name => Object.hasOwn(PAGES, name) && (accountant || !['settings', 'access'].includes(name));
+  const page = allowed(route.page) ? route.page : 'home';
 
   // A link can point at a business created in another tab: refresh the list once before giving up on it.
   const [probed, setProbed] = useState(null);
@@ -89,60 +104,61 @@ function App() {
   useEffect(() => { if (unknown && probed !== route.bid) loadBiz().then(() => setProbed(route.bid)); }, [unknown, route.bid]);
   useEffect(() => {
     if (!bid || (unknown && probed !== route.bid)) return;
-    if (route.bid === bid && PAGES[route.page]) localStorage.setItem('cuadra.business', bid);
+    if (route.bid === bid && allowed(route.page)) localStorage.setItem(pref('business'), bid);
     else location.replace(href(bid, 'home'));
   }, [bid, route.bid, route.page, unknown, probed]);
   const loadCats = () => bid && api(`/b/${bid}/categories`).then((d) => setCatData({ bid, ...d })).catch((e) => toast(e.message, 'error'));
   useEffect(() => { loadCats(); }, [bid]);
-  useEffect(() => { if (biz) document.title = `${PAGES[page].title} · ${biz.name}`; else document.title = 'Cuadra Books'; }, [page, biz?.name]);
+  useEffect(() => { if (biz) document.title = `${PAGES[page].title} · ${biz.name}`; else document.title = 'Nexgen_accounting'; }, [page, biz?.name]);
   useEffect(() => { setNavOpen(false); }, [route.page, route.bid]);
-  useEffect(() => { localStorage.setItem('cuadra.nav', hidden ? 'hidden' : 'shown'); }, [hidden]);
-  useEffect(() => { localStorage.setItem('cuadra.assistant', aiOpen ? 'open' : 'closed'); }, [aiOpen]);
+  useEffect(() => { localStorage.setItem(pref('nav'), hidden ? 'hidden' : 'shown'); }, [hidden]);
+  useEffect(() => { localStorage.setItem(pref('assistant'), aiOpen ? 'open' : 'closed'); }, [aiOpen]);
 
-  if (down) return html`<div class="welcome"><img class="logo-img" src="/icon.svg" alt="" width="64" height="64" /><h1>Cuadra Books is not running</h1><p>${down}</p><button class="btn primary" onClick=${() => location.reload()}>Try again</button></div>`;
+  if (down) return html`<div class="welcome"><img class="logo-img" src="/icon.svg" alt="" width="64" height="64" /><h1>Nexgen_accounting is not running</h1><p>${down}</p><button class="btn primary" onClick=${() => location.reload()}>Try again</button></div>`;
   if (!businesses) return html`<div class="loading full">Loading…</div>`;
-  if (!businesses.length) return html`<${Welcome} onCreated=${async (id) => { await loadBiz(); go(id, 'home'); }} /><${Toasts} /><${Dialogs} />`;
+  if (!businesses.length) return html`<${Welcome} user=${user} logout=${logout} onCreated=${async (id) => { await loadBiz(); go(id, 'home'); }} /><${Toasts} /><${Dialogs} />`;
   if (!biz || !catData || catData.bid !== bid) return html`<div class="loading full">Loading…</div>`;
 
   const reloadAll = () => { loadBiz(); loadCats(); setVersion((v) => v + 1); };
-  const saveUploads = (next) => { setUploadBatches(next); try { sessionStorage.setItem('cuadra.uploads', JSON.stringify(next)); } catch {} };
+  const saveUploads = (next) => { setUploadBatches(next); try { sessionStorage.setItem(uploadCache, JSON.stringify(next)); } catch {} };
   const uploadComplete = (results, forBusiness = bid) => {
     saveUploads({ ...uploadBatches, [forBusiness]: results });
     setModal(null); reloadAll(); go(forBusiness, 'documents');
   };
   const dismissUpload = () => { const next = { ...uploadBatches }; delete next[bid]; saveUploads(next); };
-  const ctx = { bid, biz, businesses, cats: catData.categories, byId: new Map(catData.categories.map((c) => [c.id, c])), types: catData.types, uncategorized: catData.uncategorized, reloadAll, version, uploadComplete, uploadResults: uploadBatches[bid], dismissUpload };
+  const ctx = { user, accountant, can, bid, biz, businesses, cats: catData.categories, byId: new Map(catData.categories.map((c) => [c.id, c])), types: catData.types, uncategorized: catData.uncategorized, reloadAll, version, uploadComplete, uploadResults: uploadBatches[bid], dismissUpload };
   const P = PAGES[page];
   const toggleNav = () => (matchMedia('(max-width: 760px)').matches ? setNavOpen(!navOpen) : setHidden(!hidden));
 
-  return html`<div class=${'app' + (hidden ? ' nav-hidden' : '') + (navOpen ? ' nav-open' : '') + (aiOpen ? ' ai-open' : '')}>
+  return html`<div class=${'app' + (hidden ? ' nav-hidden' : '') + (navOpen ? ' nav-open' : '') + (accountant && aiOpen ? ' ai-open' : '')}>
     <a class="skip" href="#main">Skip to content</a>
     ${navOpen && html`<div class="scrim" onClick=${() => setNavOpen(false)} />`}
     <aside class="side no-print" aria-label="Navigation">
       <div class="side-top">
+        <div class="workspace-brand"><img src="/icon.svg" alt="" width="24" height="24" /><span>Nexgen<span class="brand-light">_accounting</span></span></div>
         <${Popover} width=${280} button=${html`<button class="switcher" title=${biz.name} aria-label=${`Business: ${biz.name}. Switch business`}><span class="avatar" style=${{ background: biz.color }}>${biz.name[0]}</span><span class="switcher-name">${biz.name}</span><${Icon} name="down" size=${14} /></button>`}>
           ${(close) => html`<div class="menu">
             <div class="menu-label">Businesses</div>
             <div class="menu-scroll">${businesses.map((b) => html`<button key=${b.id} class=${'menu-item' + (b.id === bid ? ' on' : '')} onClick=${() => { close(); go(b.id, page); }}>
               <span class="avatar sm" style=${{ background: b.color }}>${b.name[0]}</span><span class="grow ellipsis">${b.name}</span>${b.reviewCount ? html`<span class="count warn">${b.reviewCount}</span>` : ''}${b.id === bid ? html`<${Icon} name="check" size=${14} />` : ''}
             </button>`)}</div>
-            <div class="menu-sep" />
+            ${accountant && html`<div class="menu-sep" />
             <button class="menu-item" onClick=${() => { close(); setModal('business'); }}><${Icon} name="plus" size=${14} />Add a business</button>
-            <a class="menu-item" href=${href(bid, 'settings')} onClick=${close}><${Icon} name="gear" size=${14} />Settings for ${biz.name}</a>
+            <a class="menu-item" href=${href(bid, 'settings')} onClick=${close}><${Icon} name="gear" size=${14} />Settings for ${biz.name}</a>`}
           </div>`}
         <//>
       </div>
       <nav>
-        <${Popover} width=${240} button=${html`<button class="nav-item" aria-label="New"><${Icon} name="plus" /><span class="nav-text">New</span></button>`}>
+        ${(accountant || ['upload_documents', 'edit_transactions', 'manage_accounts', 'manage_journal'].some(can)) && html`<${Popover} width=${240} button=${html`<button class="nav-item" aria-label="New"><${Icon} name="plus" /><span class="nav-text">New</span></button>`}>
           ${(close) => html`<div class="menu">
-            <button class="menu-item" onClick=${() => { close(); setModal('upload'); }}><${Icon} name="upload" size=${14} />Upload statements</button>
-            <button class="menu-item" onClick=${() => { close(); setModal('txn'); }}><${Icon} name="list" size=${14} />Transaction</button>
-            <button class="menu-item" onClick=${() => { close(); setModal('account'); }}><${Icon} name="wallet" size=${14} />Account</button>
-            <button class="menu-item" onClick=${() => { close(); setModal('journal'); }}><${Icon} name="book" size=${14} />Journal entry</button>
-            <div class="menu-sep" />
-            <button class="menu-item" onClick=${() => { close(); setModal('business'); }}><${Icon} name="building" size=${14} />Business</button>
+            ${can('upload_documents') && html`<button class="menu-item" onClick=${() => { close(); setModal('upload'); }}><${Icon} name="upload" size=${14} />Upload statements</button>`}
+            ${can('edit_transactions') && html`<button class="menu-item" onClick=${() => { close(); setModal('txn'); }}><${Icon} name="list" size=${14} />Transaction</button>`}
+            ${can('manage_accounts') && html`<button class="menu-item" onClick=${() => { close(); setModal('account'); }}><${Icon} name="wallet" size=${14} />Account</button>`}
+            ${can('manage_journal') && html`<button class="menu-item" onClick=${() => { close(); setModal('journal'); }}><${Icon} name="book" size=${14} />Journal entry</button>`}
+            ${accountant && html`<div class="menu-sep" />`}
+            ${accountant && html`<button class="menu-item" onClick=${() => { close(); setModal('business'); }}><${Icon} name="building" size=${14} />Business</button>`}
           </div>`}
-        <//>
+        <//>`}
         <${NavItem} bid=${bid} page="home" current=${page} icon="home" label="Overview" />
         <${NavItem} bid=${bid} page="review" current=${page} icon="inbox" label="Review" count=${biz.reviewCount} warn />
         <div class="nav-label">Data</div>
@@ -161,8 +177,11 @@ function App() {
         <${NavItem} bid=${bid} page="activity" current=${page} icon="clock" label="Activity" />
       </nav>
       <div class="side-foot">
-        <${NavItem} bid=${bid} page="settings" current=${page} icon="gear" label="Settings" />
-        <a class="private" href=${href(bid, 'settings')} title=${ai?.configured ? 'Your books are stored only on this Mac. The AI assistant is on: what it needs to answer you is sent to Anthropic.' : 'Nothing leaves this computer.'}><${Icon} name="lock" size=${12} /><span>${ai?.configured ? 'Stored on this Mac · AI on' : 'Stored only on this Mac'}</span></a>
+        ${accountant && html`<${NavItem} bid=${bid} page="access" current=${page} icon="users" label="Client access" />
+        <${NavItem} bid=${bid} page="settings" current=${page} icon="gear" label="Settings" />`}
+        <${Popover} width=${235} button=${html`<button class="session-menu"><span class="session-avatar">${user.username.slice(0, 1).toUpperCase()}</span><span><b>${user.username}</b><small>${accountant ? 'Accountant' : 'Client'}</small></span><${Icon} name="down" size=${14} /></button>`}>
+          ${close => html`<div class="menu"><button class="menu-item" onClick=${() => { close(); setModal('password'); }}><${Icon} name="lock" size=${14} />Change password</button><button class="menu-item" onClick=${() => { close(); logout(); }}><${Icon} name="exit" size=${14} />Sign out</button></div>`}
+        <//>
       </div>
     </aside>
     <main id="main">
@@ -170,11 +189,12 @@ function App() {
         <button class="iconbtn" onClick=${toggleNav} aria-label="Show or hide navigation"><${Icon} name="menu" /></button>
         <h1>${P.crumb ? html`<span class="crumb">${P.crumb}<${Icon} name="right" size=${12} /></span>` : ''}${P.title}</h1>
         <span class="spacer" />
-        ${biz.closed_through ? html`<a class="badge lock" href=${href(bid, 'settings')} title="Transactions on or before this date are locked"><${Icon} name="lock" size=${12} />Closed through ${shortDate(biz.closed_through)}</a>` : ''}
+        ${biz.closed_through && accountant ? html`<a class="badge lock" href=${href(bid, 'settings')} title="Transactions on or before this date are locked"><${Icon} name="lock" size=${12} />Closed through ${shortDate(biz.closed_through)}</a>` : ''}
       </header>
       <div class="content"><${ErrorBoundary} key=${`${bid}/${page}`}><${P.comp} ctx=${ctx} query=${route.query} key=${`${bid}/${page}`} /><//></div>
     </main>
-    <${AssistantBoundary} key=${`assistant/${bid}`}><${Assistant} ctx=${ctx} route=${{ page, query: route.query }} open=${aiOpen} setOpen=${setAiOpen} /><//>
+    ${accountant && html`<${AssistantBoundary} key=${`assistant/${bid}`}><${Assistant} ctx=${ctx} route=${{ page, query: route.query }} open=${aiOpen} setOpen=${setAiOpen} /><//>`}
+    ${modal === 'password' && html`<${PasswordModal} onClose=${() => setModal(null)} />`}
     ${modal === 'business' && html`<${BusinessModal} onClose=${() => setModal(null)} onSaved=${async (id) => { await loadBiz(); go(id, 'home'); }} />`}
     ${modal === 'account' && html`<${AccountModal} bid=${bid} onClose=${() => setModal(null)} onSaved=${reloadAll} />`}
     ${modal === 'journal' && html`<${JournalModal} ctx=${ctx} onClose=${() => setModal(null)} onSaved=${reloadAll} />`}
@@ -187,4 +207,4 @@ function App() {
   </div>`;
 }
 
-render(html`<${App} />`, document.getElementById('root'));
+render(html`<${AuthGate} workspace=${App} />`, document.getElementById('root'));

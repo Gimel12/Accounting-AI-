@@ -1,6 +1,8 @@
 // Starts a private copy of the app on a random port with an empty, temporary data
 // folder, so tests never touch real books.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,11 +11,20 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+const ownerName = 'test-accountant';
+const ownerPassword = randomBytes(24).toString('hex');
+
 /** `data` reuses a folder left by an earlier server (stopped with `stop({ keep: true })`), to test restarts. */
-export async function startServer({ env = {}, data = mkdtempSync(join(tmpdir(), 'cuadra-test-')) } = {}) {
+export async function startServer({ env = {}, data: existingData } = {}) {
+  const data = existingData || mkdtempSync(join(tmpdir(), 'nexgen-accounting-test-'));
+  if (!existingData) {
+    execFileSync(process.execPath, ['server/provision.js', '--data', data, 'accountant', ownerName], {
+      cwd: ROOT, input: ownerPassword + '\n', stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
   const port = 21000 + Math.floor(Math.random() * 20000);
   // Tests never inherit a real Claude key or endpoint from the shell that runs them.
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js', '--port', String(port), '--data', data], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CUADRA_AI_KEY: '', CUADRA_AI_BASE_URL: 'http://127.0.0.1:9', ...env } });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js', '--host', '127.0.0.1', '--port', String(port), '--data', data], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NEXGEN_PUBLIC_ORIGIN: '', CUADRA_AI_KEY: '', CUADRA_AI_BASE_URL: 'http://127.0.0.1:9', ...env } });
   let log = '';
   child.stderr.on('data', (d) => { log += d; });
   await new Promise((resolve, reject) => {
@@ -22,8 +33,38 @@ export async function startServer({ env = {}, data = mkdtempSync(join(tmpdir(), 
     child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`Server exited with ${code}: ${log}`)); });
   });
   const base = `http://localhost:${port}`;
+  const stop = async ({ keep = false } = {}) => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exited;
+    }
+    if (!keep) rmSync(data, { recursive: true, force: true });
+  };
+  try {
+    const owner = testSession(base);
+    const login = await owner.login(ownerName, ownerPassword);
+    assert.equal(login.status, 200, 'fixture accountant login');
+    return { ...owner, base, port, data, stop, session: () => testSession(base), logs: () => log };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+// Each client keeps its own session cookie, just like a separate browser profile.
+export function testSession(base) {
+  let cookie = '';
+  const request = async (path, options = {}) => {
+    const headers = new Headers(options.headers);
+    if (cookie) headers.set('Cookie', cookie);
+    const response = await fetch(`${base}/api${path}`, { ...options, headers });
+    const issued = response.headers.get('set-cookie');
+    if (issued) cookie = issued.split(';', 1)[0];
+    return response;
+  };
   const call = async (path, opts = {}) => {
-    const res = await fetch(`${base}/api${path}`, opts);
+    const res = await request(path, opts);
     const buf = Buffer.from(await res.arrayBuffer());
     const type = res.headers.get('content-type') || '';
     let data = buf;
@@ -34,7 +75,7 @@ export async function startServer({ env = {}, data = mkdtempSync(join(tmpdir(), 
   const send = (method) => (path, body) => call(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
   /** POST to a route that answers with server-sent events. Resolves when the stream ends. */
   const stream = async (path, body, { signal, onEvent } = {}) => {
-    const res = await fetch(`${base}/api${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}), signal });
+    const res = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}), signal });
     if (!(res.headers.get('content-type') || '').includes('event-stream')) return { status: res.status, data: await res.json(), events: [] };
     const events = []; let buf = '';
     const decoder = new TextDecoder();
@@ -52,11 +93,11 @@ export async function startServer({ env = {}, data = mkdtempSync(join(tmpdir(), 
     return { status: res.status, events, of, chat: of('done')[0]?.chat, text: of('delta').map((d) => d.text).join('') };
   };
   return {
-    base, port, data, call, stream, logs: () => log,
+    call, stream, cookie: () => cookie,
+    login: (username, password) => send('POST')('/auth/login', { username, password }),
     post: send('POST'), patch: send('PATCH'), put: send('PUT'),
     del: (path) => call(path, { method: 'DELETE' }),
     upload: (bid, name, content, account) => call(`/b/${bid}/documents?filename=${encodeURIComponent(name)}${account ? `&account=${account}` : ''}`, { method: 'POST', body: content }),
-    stop: async ({ keep = false } = {}) => { child.kill('SIGTERM'); await once(child, 'exit').catch(() => {}); if (!keep) rmSync(data, { recursive: true, force: true }); },
   };
 }
 

@@ -78,7 +78,7 @@ test('saving a key: checked with Anthropic, stored outside the database, never s
 
   // The check exercised the real setup: instructions and every tool.
   const full = claude.requests.filter((r) => r.path === '/v1/messages/count_tokens').pop().body;
-  assert.ok(full.tools.length > 30); assert.ok(full.system[0].text.includes('Cuadra Books'));
+  assert.ok(full.tools.length > 30); assert.ok(full.system[0].text.includes('Nexgen_accounting'));
   assert.equal((await s.post('/assistant/test')).data.ok, true);
 
   assert.equal((await s.put('/assistant/model', { model: 'gpt-4' })).status, 400);
