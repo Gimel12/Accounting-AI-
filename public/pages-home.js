@@ -50,7 +50,7 @@ export function Overview({ ctx }) {
   if (o.empty) {
     return html`<div class="page narrow">
       <div class="page-head"><div><h2>${biz.name}</h2><p class="muted">Start by adding this business's bank statements.</p></div></div>
-      <${Dropzone} ctx=${ctx} onDone=${reloadAll} />
+      <${Dropzone} ctx=${ctx} />
       <div class="steps">
         <div><b>1. Upload statements</b><span>PDF statements from the bank, or CSV exports. One file per month is typical.</span></div>
         <div><b>2. Review</b><span>Nexgen_accounting categorizes what it recognizes and asks you about the rest, grouped by payee.</span></div>
@@ -76,7 +76,7 @@ export function Overview({ ctx }) {
   return html`<div class="page">
     <div class="page-head">
       <div><h2>${biz.name}</h2><p class="muted">${biz.entity_type ? `${biz.entity_type} · ` : ''}Books from ${shortDate(o.firstDate)} to ${shortDate(o.lastDate)} · ${plural(o.transactions, 'transaction')}</p></div>
-      <div class="page-actions">${ctx.can('upload_documents') && html`<a class="btn" href=${href(bid, 'documents')}><${Icon} name="upload" size=${14} />Upload statements</a>`}<a class="btn primary" href=${`/api/b/${bid}/reports/workbook?from=${o.from}&to=${o.to}`}><${Icon} name="table" size=${14} />Excel for the accountant</a></div>
+      <div class="page-actions">${ctx.can('upload_documents') && html`<a class="btn" href=${href(bid, 'documents', { action: 'import' })}><${Icon} name="upload" size=${14} />Import statements</a>`}<a class="btn primary" href=${`/api/b/${bid}/reports/workbook?from=${o.from}&to=${o.to}`}><${Icon} name="table" size=${14} />Excel for the accountant</a></div>
     </div>
     <${ReviewProgress} ctx=${ctx} overview=${o} />
     <div class="kpis">

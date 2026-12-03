@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DATA_DIR, UPLOAD_DIR, BACKUP_DIR, DB_PATH } from './config.js';
 import { DEFAULT_CATEGORIES } from './categories.js';
@@ -193,6 +193,8 @@ const MIGRATIONS = [
     CREATE TRIGGER assign_tenant_key AFTER INSERT ON businesses WHEN NEW.tenant_key IS NULL
       BEGIN UPDATE businesses SET tenant_key=lower(hex(randomblob(16))) WHERE id=NEW.id; END;
   `),
+  // 7 — per-business folders, statement aliases, and supporting files inside snapshots.
+  (d) => d.exec(readFileSync(new URL('./documents.sql', import.meta.url), 'utf8')),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

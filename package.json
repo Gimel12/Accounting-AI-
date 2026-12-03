@@ -1,6 +1,6 @@
 {
   "name": "nexgen-accounting",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Multi-business bookkeeping for accountants and their clients, with statement imports, transaction review and financial reports.",
@@ -16,6 +16,7 @@
     "bcryptjs": "3.0.3",
     "htm": "^3.1.1",
     "pdfjs-dist": "^4.10.38",
-    "preact": "^10.25.4"
+    "preact": "^10.25.4",
+    "yazl": "3.3.1"
   }
 }

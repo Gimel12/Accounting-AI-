@@ -1,4 +1,3 @@
-import { UploadSummary, ReviewProgress } from './workflow.js';
 import { html, useState, useRef, api, useData, money, shortDate, today, go, href, plural, Icon, toast, guard, Modal, Field, confirmDialog, CategorySelect, CatChip, Empty, Segmented, RangeMenu, TYPE_ORDER } from './lib.js';
 
 const ACCOUNT_TYPES = { checking: 'Checking', savings: 'Savings', credit_card: 'Credit card', cash: 'Cash', loan: 'Loan' };
@@ -49,7 +48,7 @@ export function Accounts({ ctx }) {
     <div class="toolbar">
       <div class="stat"><span class="muted">Total balance</span><b>${money(biz.balance)}</b></div>
       <span class="spacer" />
-      ${ctx.can('upload_documents') && html`<button class="btn" onClick=${() => go(bid, 'documents')}><${Icon} name="upload" size=${14} />Upload statements</button>`}
+      ${ctx.can('upload_documents') && html`<button class="btn" onClick=${() => go(bid, 'documents', { action: 'import' })}><${Icon} name="upload" size=${14} />Import statements</button>`}
       ${ctx.can('manage_accounts') && html`<button class="btn" onClick=${() => setEdit({})}><${Icon} name="plus" size=${14} />Add account</button>`}
     </div>
     ${biz.accounts.length === 0 ? html`<${Empty} icon="wallet" title="No accounts yet">Upload a bank statement and its account is created for you, or add one by hand (for example “Cash”).<//>` : html`
@@ -159,11 +158,12 @@ export function Categories({ ctx }) {
 // =====================================================================
 // Documents
 // =====================================================================
-export async function uploadFiles(bid, files, accountId, flip, reviewAll = true) {
+export async function uploadFiles(bid, files, accountId, flip, reviewAll = true, folderId = null) {
   const results = [];
   for (const f of files) {
     try {
       const q = new URLSearchParams({ filename: f.name }); if (accountId) q.set('account', accountId); if (flip) q.set('flip', '1'); if (reviewAll) q.set('reviewAll', '1');
+      if (folderId !== null) q.set('folder_id', String(folderId));
       results.push(await api(`/b/${bid}/documents?${q}`, { method: 'POST', raw: f }));
     } catch (e) { results.push({ filename: f.name, error: e.message }); }
   }
@@ -182,7 +182,7 @@ export function UploadResults({ results }) {
   </div>`)}</div>`;
 }
 
-export function Dropzone({ ctx, onDone }) {
+export function Dropzone({ ctx, folderId = null, onComplete, onBusy }) {
   const { bid, biz } = ctx;
   const [busy, setBusy] = useState(null);
   const [over, setOver] = useState(false);
@@ -192,15 +192,15 @@ export function Dropzone({ ctx, onDone }) {
   const input = useRef();
   const handle = async (list) => {
     const files = [...list]; if (!files.length || busy) return;
-    setBusy(files.length);
-    const r = await uploadFiles(bid, files, account, flip, reviewAll);
-    setBusy(null); ctx.uploadComplete(r, bid);
+    setBusy(files.length); onBusy?.(true);
+    const r = await uploadFiles(bid, files, account, flip, reviewAll, folderId);
+    setBusy(null); onBusy?.(false); onComplete?.(); ctx.uploadComplete(r, bid, folderId);
   };
   if (!ctx.can('upload_documents')) return null;
   return html`<div>
     <div class=${'dropzone' + (over ? ' over' : '') + (busy ? ' busy' : '')} onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)}
       onDrop=${(e) => { e.preventDefault(); setOver(false); handle(e.dataTransfer.files); }} onClick=${() => !busy && input.current.click()} onKeyDown=${(e) => (e.key === 'Enter' || e.key === ' ') && !busy && (e.preventDefault(), input.current.click())} role="button" tabindex="0" aria-label="Upload bank statements">
-      <input ref=${input} type="file" multiple accept=".pdf,.csv,.txt,.tsv" hidden onChange=${(e) => { handle(e.target.files); e.target.value = ''; }} />
+      <input ref=${input} type="file" aria-label="Choose bank statements" multiple accept=".pdf,.csv,.txt,.tsv" hidden onChange=${(e) => { handle(e.target.files); e.target.value = ''; }} />
       <div class="dropzone-icon"><${Icon} name="upload" size=${20} /></div>
       <div><b>${busy ? `Reading ${plural(busy, 'file')}…` : 'Drop bank statements here, or click to choose'}</b>
       <div class="muted">PDF statements or CSV exports, several at once. Chase PDFs are checked to the cent; CSV files are checked when they include a balance column.</div></div>
@@ -212,41 +212,6 @@ export function Dropzone({ ctx, onDone }) {
     </div>
 
   </div>`;
-}
-
-export function Documents({ ctx }) {
-  const { bid, reloadAll } = ctx;
-  const [docs, reload] = useData(() => api(`/b/${bid}/documents`), [bid, ctx.version]);
-  const [detail, setDetail] = useState(null);
-  const del = async (d) => {
-    if (!(await confirmDialog({ title: `Delete ${d.filename}?`, body: `Its ${plural(d.txn_count, 'transaction')} leave the books too, along with any categories and notes you set on them.`, confirmLabel: 'Delete document', danger: true }))) return;
-    const r = await guard(() => api(`/b/${bid}/documents/${d.id}`, { method: 'DELETE' }));
-    if (r) { toast('Document deleted'); reload(); reloadAll(); }
-  };
-  const status = (d) => (d.reconciled === 1 ? html`<span class="badge ok"><${Icon} name="check" size=${12} />Reconciled</span>` : d.reconciled === 0 ? html`<span class="badge err"><${Icon} name="alert" size=${12} />Does not match</span>` : html`<span class="badge">Not verified</span>`);
-  return html`
-    <div class="pad"><${UploadSummary} ctx=${ctx} /><${Dropzone} ctx=${ctx} onDone=${() => { reload(); reloadAll(); }} /><${ReviewProgress} ctx=${ctx} /></div>
-    ${!docs ? html`<div class="loading">Loading…</div>` : docs.length === 0 ? html`<${Empty} icon="folder" title="No documents yet">Imported statements appear here alongside their transactions.<//>` : html`
-    <div class="table-wrap"><table class="table">
-      <thead><tr><th>Document</th><th>Account</th><th>Period</th><th class="num">Beginning</th><th class="num">Ending</th><th class="num">Transactions</th><th>Checked against bank</th><th /></tr></thead>
-      <tbody>${docs.map((d) => html`<tr key=${d.id} class="hover-actions">
-        <td><a class="doc" href=${`/api/b/${bid}/documents/${d.id}/file`} target="_blank" rel="noopener"><${Icon} name="file" size=${15} />${d.filename}</a>${d.gap && html`<div class="warn-text small"><${Icon} name="alert" size=${12} />${d.gap}</div>`}</td>
-        <td class="nowrap">${d.account_name}${d.account_last4 ? html` <span class="muted">••${d.account_last4}</span>` : ''}</td>
-        <td class="nowrap">${shortDate(d.period_start)} – ${shortDate(d.period_end)}</td>
-        <td class="num">${d.beginning_balance == null ? '—' : money(d.beginning_balance)}</td>
-        <td class="num">${d.ending_balance == null ? '—' : money(d.ending_balance)}</td>
-        <td class="num"><a href=${href(bid, 'transactions', { statement: d.id })}>${d.txn_count}</a></td>
-        <td><button class="linkbtn" title="See the checks" onClick=${() => setDetail(d)}>${status(d)}</button></td>
-        <td class="actions">${ctx.can('delete_documents') && html`<button class="iconbtn" title="Delete" aria-label=${`Delete ${d.filename}`} onClick=${() => del(d)}><${Icon} name="trash" size=${14} /></button>`}</td>
-      </tr>`)}</tbody>
-    </table></div>`}
-    ${detail && html`<${Modal} title="How this statement was checked" onClose=${() => setDetail(null)}>
-      <div class="modal-body">
-        <p class="muted">${detail.filename} · ${shortDate(detail.period_start)} – ${shortDate(detail.period_end)}</p>
-        <ul class="checks">${detail.checks.map((c) => html`<li class=${c.ok ? 'ok' : c.ok === false ? 'err' : ''}><${Icon} name=${c.ok ? 'check' : c.ok === false ? 'alert' : 'info'} size=${15} /><div><b>${c.name}</b><div class="muted">${c.detail}</div></div></li>`)}</ul>
-      </div>
-      <div class="modal-foot"><span class="spacer" /><button class="btn primary" onClick=${() => setDetail(null)}>Done</button></div>
-    <//>`}`;
 }
 
 // =====================================================================

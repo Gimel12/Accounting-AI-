@@ -1,8 +1,9 @@
+import { Documents } from './documents.js';
 import { AuthGate, PasswordModal } from './auth.js';
 import { ClientAccess } from './access.js';
 import { html, render, useState, useEffect, api, useRoute, go, href, shortDate, Icon, Toasts, Dialogs, ErrorBoundary, toast, guard, Modal, Field, Popover } from './lib.js';
 import { Overview, Review, Activity, Settings } from './pages-home.js';
-import { Accounts, Categories, Documents, Rules, Payees, Journal, Dropzone, AccountModal, JournalModal } from './pages-data.js';
+import { Accounts, Categories, Rules, Payees, Journal, Dropzone, AccountModal, JournalModal } from './pages-data.js';
 import { Transactions, ManualTxnModal } from './pages-txns.js';
 import { ProfitLoss, BalanceSheet, Insights } from './reports.js';
 import { Assistant, AssistantBoundary } from './assistant.js';
@@ -121,9 +122,9 @@ function App({ user, logout }) {
 
   const reloadAll = () => { loadBiz(); loadCats(); setVersion((v) => v + 1); };
   const saveUploads = (next) => { setUploadBatches(next); try { sessionStorage.setItem(uploadCache, JSON.stringify(next)); } catch {} };
-  const uploadComplete = (results, forBusiness = bid) => {
+  const uploadComplete = (results, forBusiness = bid, folderId = null) => {
     saveUploads({ ...uploadBatches, [forBusiness]: results });
-    setModal(null); reloadAll(); go(forBusiness, 'documents');
+    setModal(null); reloadAll(); go(forBusiness, 'documents', { folder: folderId });
   };
   const dismissUpload = () => { const next = { ...uploadBatches }; delete next[bid]; saveUploads(next); };
   const ctx = { user, accountant, can, bid, biz, businesses, cats: catData.categories, byId: new Map(catData.categories.map((c) => [c.id, c])), types: catData.types, uncategorized: catData.uncategorized, reloadAll, version, uploadComplete, uploadResults: uploadBatches[bid], dismissUpload };
@@ -149,9 +150,11 @@ function App({ user, logout }) {
         <//>
       </div>
       <nav>
-        ${(accountant || ['upload_documents', 'edit_transactions', 'manage_accounts', 'manage_journal'].some(can)) && html`<${Popover} width=${240} button=${html`<button class="nav-item" aria-label="New"><${Icon} name="plus" /><span class="nav-text">New</span></button>`}>
+        ${(accountant || ['upload_documents', 'upload_files', 'organize_documents', 'edit_transactions', 'manage_accounts', 'manage_journal'].some(can)) && html`<${Popover} width=${240} button=${html`<button class="nav-item" aria-label="New"><${Icon} name="plus" /><span class="nav-text">New</span></button>`}>
           ${(close) => html`<div class="menu">
-            ${can('upload_documents') && html`<button class="menu-item" onClick=${() => { close(); setModal('upload'); }}><${Icon} name="upload" size=${14} />Upload statements</button>`}
+            ${can('upload_files') && html`<a class="menu-item" href=${href(bid, 'documents', { action: 'upload' })} onClick=${close}><${Icon} name="upload" size=${14} />Upload files</a>`}
+            ${can('organize_documents') && html`<a class="menu-item" href=${href(bid, 'documents', { action: 'folder' })} onClick=${close}><${Icon} name="folder" size=${14} />New folder</a>`}
+            ${can('upload_documents') && html`<button class="menu-item" onClick=${() => { close(); setModal('upload'); }}><${Icon} name="upload" size=${14} />Import statements</button>`}
             ${can('edit_transactions') && html`<button class="menu-item" onClick=${() => { close(); setModal('txn'); }}><${Icon} name="list" size=${14} />Transaction</button>`}
             ${can('manage_accounts') && html`<button class="menu-item" onClick=${() => { close(); setModal('account'); }}><${Icon} name="wallet" size=${14} />Account</button>`}
             ${can('manage_journal') && html`<button class="menu-item" onClick=${() => { close(); setModal('journal'); }}><${Icon} name="book" size=${14} />Journal entry</button>`}
@@ -199,8 +202,8 @@ function App({ user, logout }) {
     ${modal === 'account' && html`<${AccountModal} bid=${bid} onClose=${() => setModal(null)} onSaved=${reloadAll} />`}
     ${modal === 'journal' && html`<${JournalModal} ctx=${ctx} onClose=${() => setModal(null)} onSaved=${reloadAll} />`}
     ${modal === 'txn' && html`<${ManualTxnModal} ctx=${ctx} onClose=${() => setModal(null)} onSaved=${() => { reloadAll(); go(bid, 'transactions'); }} />`}
-    ${modal === 'upload' && html`<${Modal} title=${`Upload statements · ${biz.name}`} onClose=${() => setModal(null)} wide>
-      <div class="modal-body"><${Dropzone} ctx=${ctx} onDone=${reloadAll} /></div>
+    ${modal === 'upload' && html`<${Modal} title=${`Import statements · ${biz.name}`} onClose=${() => setModal(null)} wide>
+      <div class="modal-body"><${Dropzone} ctx=${ctx} /></div>
       <div class="modal-foot"><span class="spacer" /><a class="btn" href=${href(bid, 'documents')} onClick=${() => setModal(null)}>See all documents</a><button class="btn primary" onClick=${() => setModal(null)}>Done</button></div>
     <//>`}
     <${Toasts} /><${Dialogs} />

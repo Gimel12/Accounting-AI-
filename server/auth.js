@@ -24,10 +24,27 @@ closeSync(openSync(path, 'a', 0o600));
 chmodSync(path, 0o600);
 const access = new DatabaseSync(path);
 access.exec(readFileSync(new URL('./access.sql', import.meta.url), 'utf8'));
-export const PERMISSIONS = [
+const BOOKKEEPING_PERMISSIONS = [
   'upload_documents', 'delete_documents', 'edit_transactions', 'manage_categories',
   'manage_rules', 'manage_payees', 'manage_accounts', 'manage_journal',
 ];
+export const PERMISSIONS = [...BOOKKEEPING_PERMISSIONS, 'organize_documents', 'upload_files'];
+
+// Only a grant with every previous privilege represented full access. Apply once so
+// an accountant can subsequently remove either new privilege without it coming back.
+atomic(() => {
+  const migration = 'folder-permissions-v1';
+  if (access.prepare('SELECT name FROM access_migrations WHERE name=?').get(migration)) return;
+  const update = access.prepare('UPDATE grants SET permissions=? WHERE user_id=? AND tenant_key=?');
+  for (const grant of access.prepare('SELECT user_id,tenant_key,permissions FROM grants').all()) {
+    const permissions = JSON.parse(grant.permissions);
+    if (BOOKKEEPING_PERMISSIONS.every(p => permissions.includes(p))) {
+      const expanded = [...new Set([...permissions, 'organize_documents', 'upload_files'])];
+      update.run(JSON.stringify(expanded), grant.user_id, grant.tenant_key);
+    }
+  }
+  access.prepare('INSERT INTO access_migrations(name) VALUES(?)').run(migration);
+});
 const usersById = (id) => access.prepare('SELECT * FROM users WHERE id=?').get(id);
 const usersByName = (name) => access.prepare('SELECT * FROM users WHERE username=?').get(name);
 function atomic(fn) {
@@ -244,12 +261,14 @@ export function registerAuth(on) {
 // Explicit route-template allowlists keep new endpoints accountant-only until reviewed.
 const read = new Set([
   '/accounts','/categories','/transactions','/transactions/:id','/review','/payees','/rules',
-  '/documents','/documents/:id/file','/journal','/overview','/reports/pnl','/reports/balance-sheet',
+  '/documents','/documents/:id/file','/folders','/files','/files/:id/file','/journal','/overview','/reports/pnl','/reports/balance-sheet',
   '/reports/cashflow','/reports/workbook','/export/transactions.csv','/activity',
 ]);
 const writes = new Map();
 for (const [permission, routes] of Object.entries({
-  upload_documents: ['POST /documents'], delete_documents: ['DELETE /documents/:id'],
+  upload_documents: ['POST /documents'], upload_files: ['POST /files'],
+  organize_documents: ['POST /folders','PATCH /folders/:id','DELETE /folders/:id','PATCH /documents/:id','PATCH /files/:id'],
+  delete_documents: ['DELETE /documents/:id','DELETE /files/:id'],
   edit_transactions: ['POST /transactions','POST /transactions/bulk','PATCH /transactions/:id','DELETE /transactions/:id','PUT /transactions/:id/splits','POST /review/start'],
   manage_categories: ['POST /categories','PATCH /categories/:id','DELETE /categories/:id'],
   manage_rules: ['POST /rules','PATCH /rules/:id','DELETE /rules/:id','POST /rules/apply'],

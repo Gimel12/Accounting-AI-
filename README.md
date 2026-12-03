@@ -40,16 +40,19 @@ secure session cookies. Keep the host’s shutdown route (`/api/quit`) private.
 
 1. Sign in as the accountant and create the client’s business from the business switcher.
 2. Open **Client access**, create a login and select the business or businesses the client can see.
-3. An assigned business starts with read access. Grant individual permissions for statement uploads or deletions, transaction edits, categories, categorization rules, payees, accounts, and journal entries.
+3. An assigned business starts with read access. Choose permissions for supporting file uploads, folder organization, bank statement imports, document deletion, and individual bookkeeping tasks.
 4. Give the client their username, password and the address of your sign-in page. Return to **Client access** to change permissions, reset a password or disable access.
 
 Backups, the AI assistant, business administration and client access management are accountant-only.
 
 ## Daily use
 
-1. **Documents** — upload the month's statements (PDF or CSV, several at once). Check
-   the result for each file; failures and warnings remain visible after uploading.
-   Bank checks verify extraction, not the purpose of each payment.
+1. **Documents** — use **New folder** to organize each business’s files. Open a folder to
+   create subfolders, upload receipts and other supporting files, or import bank statements.
+   **Upload files** stores the originals. **Import statements** reads the PDF or CSV and
+   adds its transactions to the books. Check the result of each statement import.
+   Renaming or moving a document preserves the original and its accounting history.
+   A folder must be empty before it can be deleted.
 2. **Review** — by default every imported transaction goes through four steps: transfers
    and owner money, refunds, money in, then money out. Confirm the suggested category
    or pick another. With "Remember my answers" on, later imports suggest that category
@@ -131,14 +134,14 @@ matter against the reports.
 
 ## Your data and backups
 
-The `data` folder holds `cuadra.db` (the books), `uploads/` (the original statements),
+The `data` folder holds `cuadra.db` (books, document folders, and supporting file contents), `uploads/` (original bank statements),
 and `access.sqlite` (users, permission grants, and sessions). The folder is git-ignored on purpose.
 
 Backups are automatic: when the app starts, every few hours while you work, before
 anything is deleted, before a restore and before an app update. They are kept in
 `data/backups` and can be restored from **Settings → Backups**. That protects against
 accidental bookkeeping changes. A host or disk failure can also destroy these local copies.
-The accountant can export the books and statements with **Download everything (.zip)**.
+The accountant can export the books, statements, folders, and supporting files with **Download everything (.zip)**.
 A full host recovery also needs a separate copy of the identity database and configuration.
 
 To restore a downloaded zip by hand: quit the app, replace `data/cuadra.db` with the one

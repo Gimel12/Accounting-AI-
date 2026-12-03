@@ -8,6 +8,8 @@ APP="$ROOT/Nexgen_accounting.app"
 NODE="$(command -v node || true)"
 [[ -z "$NODE" ]] && { echo "Node.js was not found. Install Node 22 or newer first."; exit 1; }
 
+VERSION="$("$NODE" -p 'require(process.argv[1]).version' "$ROOT/package.json")"
+
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -18,8 +20,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Nexgen_accounting</string>
   <key>CFBundleDisplayName</key><string>Nexgen_accounting</string>
   <key>CFBundleIdentifier</key><string>local.nexgen.accounting</string>
-  <key>CFBundleVersion</key><string>2.0.0</string>
-  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>launcher</string>
   <key>CFBundleIconFile</key><string>icon</string>

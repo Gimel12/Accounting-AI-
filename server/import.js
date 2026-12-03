@@ -55,13 +55,14 @@ export function refreshOpening(accountId) {
   run('UPDATE accounts SET opening_balance=?, opening_date=? WHERE id=?', first ? first.beginning_balance : 0, first ? first.period_start : null, accountId);
 }
 
-export async function importStatement(businessId, filename, bytes, { accountId = null, flip = false, reviewAll = false, checkAccess = () => {} } = {}) {
+export async function importStatement(businessId, filename, bytes, { accountId = null, folderId = null, flip = false, reviewAll = false, checkAccess = () => {} } = {}) {
   let parsed;
   try { parsed = await parseFile(filename, bytes, { flip }); }
   catch (e) { throw e instanceof ImportError ? e : new ImportError(e.message || 'This file could not be read.'); }
   checkAccess();
   const business = get('SELECT * FROM businesses WHERE id=?', businessId);
   if (!business) throw new ImportError('Business not found.');
+  if (folderId !== null && !get('SELECT id FROM document_folders WHERE id=? AND business_id=?', folderId, businessId)) throw new ImportError('Destination folder not found.');
   const sha = createHash('sha256').update(bytes).digest('hex');
   const dup = get('SELECT filename FROM statements WHERE business_id=? AND sha256=?', businessId, sha);
   if (dup) throw new ImportError(`This file was already imported (as "${dup.filename}").`);
@@ -77,10 +78,10 @@ export async function importStatement(businessId, filename, bytes, { accountId =
     const stored = `${sha.slice(0, 16)}${ext}`;
     const rec = st.reconciliation;
     const sid = Number(run(
-      `INSERT INTO statements (business_id, account_id, filename, stored_name, sha256, kind, bank, period_start, period_end, beginning_balance, ending_balance, reconciled, checks_json)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO statements (business_id, account_id, filename, stored_name, sha256, kind, bank, period_start, period_end, beginning_balance, ending_balance, reconciled, checks_json, folder_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       businessId, account.id, filename, stored, sha, kind, st.bank || '', st.periodStart, st.periodEnd, st.beginningBalance, st.endingBalance,
-      rec.ok == null ? null : rec.ok ? 1 : 0, JSON.stringify(rec.checks),
+      rec.ok == null ? null : rec.ok ? 1 : 0, JSON.stringify(rec.checks), folderId,
     ).lastInsertRowid);
 
     const ctx = loadContext(businessId);

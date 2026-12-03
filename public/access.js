@@ -1,14 +1,16 @@
 import { html, useState, useEffect, api, Icon, Field, Modal, toast } from './lib.js';
 
 const PERMISSIONS = [
-  ['upload_documents', 'Upload statements', 'Import PDF or CSV files and their transactions.'],
+  ['upload_files', 'Upload supporting files', 'Save receipts, invoices and other files in the document library.'],
+  ['organize_documents', 'Organize documents', 'Create folders, move or rename documents and folders, and remove empty folders.'],
+  ['upload_documents', 'Import bank statements', 'Import PDF or CSV files and their transactions.'],
   ['edit_transactions', 'Edit transactions', 'Categorize, review, split, add notes and manage manual entries.'],
   ['manage_categories', 'Manage categories', 'Add, rename or remove bookkeeping categories.'],
   ['manage_rules', 'Manage rules', 'Create or change categorization rules. Applying them to existing transactions also needs Edit transactions.'],
   ['manage_payees', 'Manage payees', 'Rename or merge payees across transactions.'],
   ['manage_accounts', 'Manage bank accounts', 'Add, edit or remove accounts. Removing their statements or transactions also needs the corresponding permissions.'],
   ['manage_journal', 'Manage journal entries', 'Create or delete manual accounting adjustments.'],
-  ['delete_documents', 'Delete statements', 'Remove statements and the transactions imported from them.'],
+  ['delete_documents', 'Delete files and statements', 'Remove supporting files or delete a bank statement and its imported transactions.'],
 ];
 
 function GrantEditor({ business, permissions, onChange }) {

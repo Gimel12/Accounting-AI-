@@ -1,10 +1,11 @@
 // Snapshots of the whole database, kept next to the data, plus a tiny ZIP writer
 // used for "download everything" and for Excel workbooks.
 import { DatabaseSync } from 'node:sqlite';
-import { readdirSync, statSync, rmSync, copyFileSync, mkdirSync, mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { readdirSync, statSync, rmSync, copyFileSync, mkdirSync, mkdtempSync, existsSync, linkSync, createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync, crc32 } from 'node:zlib';
+import yazl from 'yazl';
 import { db, openDb, closeDb, get, BACKUP_DIR, DB_PATH, UPLOAD_DIR, SCHEMA_VERSION } from './db.js';
 
 const KEEP_ROUTINE = 30; // "auto" and "startup" copies
@@ -97,23 +98,58 @@ export function zip(files) {
   return Buffer.concat([...parts, dir, end]);
 }
 
-/** Everything needed to rebuild the books elsewhere: database snapshot + original statements. */
+/** Stream a consistent copy of the database, supporting documents, and original statements. */
 export function fullBackupZip() {
-  // A throwaway snapshot: downloading must not add to, or rotate, the backups on disk.
-  const tmp = mkdtempSync(join(tmpdir(), 'cuadra-download-'));
-  let snapshot;
-  try { db.exec(`VACUUM INTO '${join(tmp, 'cuadra.db').replace(/'/g, "''")}'`); snapshot = readFileSync(join(tmp, 'cuadra.db')); }
-  finally { rmSync(tmp, { recursive: true, force: true }); }
-  const files = [
-    { name: 'cuadra.db', data: snapshot },
-    { name: 'README.txt', data: 'Nexgen_accounting backup.\n\nTo restore: quit the app, put cuadra.db inside its "data" folder (replacing the one there),\nput the "uploads" folder next to it, and start the app again.\n' },
-  ];
-  if (existsSync(UPLOAD_DIR)) {
-    for (const dir of readdirSync(UPLOAD_DIR)) {
-      const full = join(UPLOAD_DIR, dir);
-      if (!statSync(full).isDirectory()) continue;
-      for (const f of readdirSync(full)) files.push({ name: `uploads/${dir}/${f}`, data: readFileSync(join(full, f)) });
-    }
+  const tmp = mkdtempSync(join(tmpdir(), 'nexgen-download-'));
+  const archive = new yazl.ZipFile();
+  const output = archive.outputStream;
+  let activeFile;
+  archive.on('error', error => output.destroy(error));
+  output.once('close', () => {
+    activeFile?.destroy();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function addFile(path, archiveName) {
+    archive.addReadStreamLazy(archiveName, { size: statSync(path).size, mode: 0o100600 }, callback => {
+      activeFile = createReadStream(path);
+      activeFile.once('error', error => output.destroy(error));
+      callback(null, activeFile);
+    });
   }
-  return zip(files);
+
+  try {
+    const snapshot = join(tmp, 'cuadra.db');
+    db.exec(`VACUUM INTO '${snapshot.replace(/'/g, "''")}'`);
+    addFile(snapshot, 'cuadra.db');
+    archive.addBuffer(Buffer.from(
+      'Nexgen_accounting backup.\n\n' +
+      'The database contains your books, document folders, and supporting files.\n' +
+      'To restore, stop the app, restore cuadra.db and the uploads folder to your data directory, and restart.\n'
+    ), 'README.txt');
+
+    // Pin immutable statement originals alongside the snapshot before requests can change the books.
+    for (const dir of readdirSync(UPLOAD_DIR, { withFileTypes: true })) {
+      if (!dir.isDirectory()) continue;
+      const businessDir = join(UPLOAD_DIR, dir.name);
+      const pinnedDir = join(tmp, 'uploads', dir.name);
+      mkdirSync(pinnedDir, { recursive: true });
+      for (const entry of readdirSync(businessDir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const source = join(businessDir, entry.name);
+        const pinned = join(pinnedDir, entry.name);
+        try { linkSync(source, pinned); }
+        catch (error) {
+          if (error.code !== 'EXDEV') throw error;
+          copyFileSync(source, pinned);
+        }
+        addFile(pinned, `uploads/${dir.name}/${entry.name}`);
+      }
+    }
+    archive.end();
+    return output;
+  } catch (error) {
+    output.destroy();
+    throw error;
+  }
 }

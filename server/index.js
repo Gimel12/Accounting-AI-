@@ -1,5 +1,7 @@
 import { isRefund, refundSql } from './transaction-kind.js';
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { readFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
@@ -11,6 +13,7 @@ import { profitAndLoss, balanceSheet, cashFlow, buildColumns, payees, overview, 
 import { createBackup, listBackups, restoreBackup, fullBackupZip, lastBackup } from './backup.js';
 import { xlsx } from './xlsx.js';
 import { TYPE_LABELS } from './categories.js';
+import { registerDocumentLibrary, uploadDestination } from './document-library.js';
 import { registerAssistant } from './assistant.js';
 
 import { authorize, principal, registerAuth, requirePermission, hasPermission, forgetBusiness, PUBLIC_ORIGIN } from './auth.js';
@@ -32,9 +35,19 @@ const bad = (msg, status = 400) => { throw new HttpError(status, msg); };
 // Small helpers
 // ---------------------------------------------------------------------------
 async function readBody(req, limit = MAX_BODY) {
-  const chunks = []; let size = 0;
-  for await (const c of req) { size += c.length; if (size > limit) bad(limit === MAX_BODY ? 'That file is too large (30 MB max).' : 'Request too large.', 413); chunks.push(c); }
-  return Buffer.concat(chunks);
+  const tooLarge = () => {
+    req.resume();
+    bad(limit === MAX_BODY ? 'That file is too large (30 MB max).' : 'Request too large.', 413);
+  };
+  if (Number(req.headers['content-length']) > limit) tooLarge();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
 }
 async function readJson(req, limit) {
   const b = await readBody(req, limit);
@@ -49,11 +62,17 @@ const send = (res, status, body, headers = {}) => {
   res.end(raw ? body : JSON.stringify(body));
 };
 const file = (body, type, filename, inline = false) => ({ __file: true, body, type, filename, inline });
-const sendFile = (res, f) => {
+const sendFile = async (res, f) => {
   const ascii = f.filename.replace(/[^\x20-\x7e]/g, '-').replace(/["\\]/g, '');
+  const encoded = encodeURIComponent(f.filename).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   const { 'Content-Security-Policy': _csp, ...headers } = SECURITY;
-  res.writeHead(200, { ...headers, 'Content-Type': f.type, 'Cache-Control': 'no-store', 'Content-Disposition': `${f.inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.filename)}` });
-  res.end(f.body);
+  if (!f.inline) headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+  if (Number.isSafeInteger(f.size)) headers['Content-Length'] = f.size;
+  res.writeHead(200, { ...headers, 'Content-Type': f.type, 'Cache-Control': 'no-store', 'Content-Disposition': `${f.inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encoded}` });
+  if (f.body instanceof Readable) {
+    try { await pipeline(f.body, res); }
+    catch (e) { if (e.code !== 'ERR_STREAM_PREMATURE_CLOSE' && e.code !== 'ECONNRESET') throw e; }
+  } else res.end(f.body);
 };
 // Text cells that start like a formula are neutralized so a spreadsheet never runs them.
 const csvCell = (v) => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -124,7 +143,7 @@ async function api(req, res, url) {
   c.reauthorize();
   // Finish reading structured writes before resolving row IDs. Otherwise a slow request
   // could retain an object that was removed or replaced in another business meanwhile.
-  const upload = route.method === 'POST' && route.path === '/api/b/:bid/documents';
+  const upload = route.method === 'POST' && ['/api/b/:bid/documents', '/api/b/:bid/files'].includes(route.path);
   let body = {};
   if (['POST', 'PUT', 'PATCH'].includes(route.method) && !upload) {
     body = await readJson(req, route.path.startsWith('/api/auth/') ? 4096 : 1024 * 1024);
@@ -600,19 +619,21 @@ onB('POST', '/rules/apply', (c) => {
 // ---------------------------------------------------------------------------
 // Documents (statements)
 // ---------------------------------------------------------------------------
+registerDocumentLibrary(onB, file);
 const theStatement = (c) => get('SELECT * FROM statements WHERE id=? AND business_id=?', Number(c.params.id) || 0, c.bid) || bad('Document not found', 404);
 
 onB('GET', '/documents', (c) => {
   const gaps = continuity(c.bid);
   return all('SELECT s.*, a.name account_name, a.last4 account_last4 FROM statements s LEFT JOIN accounts a ON a.id=s.account_id WHERE s.business_id=? ORDER BY s.period_start DESC, s.id DESC', c.bid)
-    .map(({ checks_json: checks, sha256: _sha, stored_name: _stored, ...s }) => ({ ...s, checks: JSON.parse(checks || '[]'), gap: gaps[s.id] || null }));
+    .map(({ checks_json: checks, sha256: _sha, stored_name: _stored, ...s }) => ({ ...s, display_name: s.display_name ?? s.filename, checks: JSON.parse(checks || '[]'), gap: gaps[s.id] || null }));
 });
 onB('POST', '/documents', async (c) => {
   const filename = text(c.q.get('filename') || 'statement', 200).replace(/[\\/\u0000-\u001f]/g, '_') || 'statement';
+  const target = uploadDestination(c);
   const bytes = await c.raw();
-  c.authorizeBusiness();
+  target.check();
   if (!bytes.length) bad('The file is empty.');
-  try { return await importStatement(c.bid, filename, bytes, { checkAccess: c.authorizeBusiness, accountId: Number(c.q.get('account')) || null, flip: c.q.get('flip') === '1', reviewAll: c.q.get('reviewAll') === '1' }); }
+  try { return await importStatement(c.bid, filename, bytes, { checkAccess: target.check, folderId: target.id, accountId: Number(c.q.get('account')) || null, flip: c.q.get('flip') === '1', reviewAll: c.q.get('reviewAll') === '1' }); }
   catch (e) { if (e instanceof ImportError) bad(e.message, 422); throw e; }
 });
 onB('GET', '/documents/:id/file', async (c) => {
@@ -620,7 +641,7 @@ onB('GET', '/documents/:id/file', async (c) => {
   const buf = await readFile(join(UPLOAD_DIR, String(c.bid), s.stored_name)).catch(() => bad('The original file is no longer on this computer.', 404));
   c.authorizeBusiness();
   const ext = extname(s.stored_name);
-  return file(buf, MIME[ext] || 'application/octet-stream', s.filename, ext === '.pdf');
+  return file(buf, MIME[ext] || 'application/octet-stream', s.display_name || s.filename, ext === '.pdf');
 });
 onB('DELETE', '/documents/:id', (c) => {
   const s = theStatement(c);
