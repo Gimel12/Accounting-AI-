@@ -14,6 +14,7 @@ import { createBackup, listBackups, restoreBackup, fullBackupZip, lastBackup } f
 import { xlsx } from './xlsx.js';
 import { TYPE_LABELS } from './categories.js';
 import { registerDocumentLibrary, uploadDestination } from './document-library.js';
+import { streamLessonVideo } from './learn-media.js';
 import { registerAssistant } from './assistant.js';
 import { registerAiProviders } from './ai-providers.js';
 import { registerClientChat } from './client-chat.js';
@@ -23,6 +24,7 @@ import { authorize, principal, registerAuth, requireClientAccount, requirePermis
 const PUBLIC = join(ROOT, 'public');
 const MAX_BODY = 30 * 1024 * 1024;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.pdf': 'application/pdf', '.csv': 'text/csv; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.tsv': 'text/plain; charset=utf-8' };
+const STATIC_MIME = { ...MIME, '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.vtt': 'text/vtt; charset=utf-8' };
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
@@ -814,9 +816,14 @@ const server = createServer(async (req, res) => {
     if (p === '/' || !extname(p)) p = '/index.html';
     const full = join(PUBLIC, p);
     if (!full.startsWith(PUBLIC + '/')) bad('Forbidden', 403);
+    const ext = extname(full).toLowerCase();
+    if (ext === '.mp4') {
+      if (!/^\/learn\/[a-z0-9][a-z0-9_-]*\.mp4$/i.test(p) || !await streamLessonVideo(req, res, full, SECURITY)) bad('Not found', 404);
+      return;
+    }
     const buf = await readFile(full).catch(() => null);
     if (!buf) bad('Not found', 404);
-    send(res, 200, buf, { 'Content-Type': MIME[extname(full)] || 'application/octet-stream' });
+    send(res, 200, buf, { 'Content-Type': STATIC_MIME[ext] || 'application/octet-stream' });
   } catch (e) {
     if (!e.status || e.status >= 500) console.error(new Date().toISOString(), req.method, req.url, e);
     if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong inside the app. Nothing was changed. If it keeps happening, restart Nexgen_accounting.' });

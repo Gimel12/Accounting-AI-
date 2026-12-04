@@ -46,10 +46,11 @@ export function Overview({ ctx }) {
   const { bid, biz, reloadAll } = ctx;
   const [o] = useData(() => api(`/b/${bid}/overview`), [bid, ctx.version]);
   if (!o) return html`<div class="loading">Loading…</div>`;
-  if (o.empty && !ctx.can('upload_documents')) return html`<${Empty} icon="book" title=${biz.name}>No statements have been imported for this business yet.<//>`;
+  const learnLink = html`<a class="btn" href=${href(bid, 'learn')}><${Icon} name="learn" size=${14} />Watch a walkthrough</a>`;
+  if (o.empty && !ctx.can('upload_documents')) return html`<${Empty} icon="book" title=${biz.name}>No statements have been imported for this business yet. <span class="learn-empty-link">${learnLink}</span><//>`;
   if (o.empty) {
     return html`<div class="page narrow">
-      <div class="page-head"><div><h2>${biz.name}</h2><p class="muted">Start by adding this business's bank statements.</p></div></div>
+      <div class="page-head"><div><h2>${biz.name}</h2><p class="muted">Start by adding this business's bank statements.</p></div>${learnLink}</div>
       <${Dropzone} ctx=${ctx} />
       <div class="steps">
         <div><b>1. Upload statements</b><span>PDF statements from the bank, or CSV exports. One file per month is typical.</span></div>

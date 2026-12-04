@@ -88,7 +88,7 @@ export const onScreen = { transaction: null, selected: [] };
 export function parseHash() {
   const [path, qs = ''] = location.hash.replace(/^#/, '').split('?');
   const p = path.split('/').filter(Boolean);
-  return { bid: p[0] === 'b' ? Number(p[1]) : null, page: p[2] || '', query: new URLSearchParams(qs) };
+  return { bid: p[0] === 'b' ? Number(p[1]) : null, page: p.length === 1 && p[0] === 'learn' ? 'learn' : p[2] || '', query: new URLSearchParams(qs) };
 }
 export function href(bid, page, params) {
   const q = new URLSearchParams();
@@ -117,6 +117,7 @@ const P = {
   scale: 'M12 4v16M6 20h12M5 8h14M5 8l-3 6a3 3 0 0 0 6 0zM19 8l-3 6a3 3 0 0 0 6 0z',
   tag: 'M3 12V4h8l10 10-8 8zM7.5 8h.01',
   zap: 'M13 2 4 14h7l-1 8 9-12h-7z',
+  learn: 'M2 5c3-1.4 7-1 10 1.5C15 4 19 3.6 22 5v13c-3-1.4-7-1-10 1.5C9 17 5 16.6 2 18zM12 6.5v13',
   book: 'M5 4h13a1 1 0 0 1 1 1v15H6a2 2 0 0 1 0-4h13M9 8h6',
   search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',
   x: 'M6 6l12 12M18 6 6 18',

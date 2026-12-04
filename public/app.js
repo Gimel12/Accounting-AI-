@@ -1,3 +1,4 @@
+import { Learn } from './learn.js';
 import { ClientAi } from './client-ai.js';
 import { Documents } from './documents.js';
 import { AuthGate, PasswordModal } from './auth.js';
@@ -10,6 +11,7 @@ import { ProfitLoss, BalanceSheet, Insights } from './reports.js';
 import { Assistant, AssistantBoundary } from './assistant.js';
 
 const PAGES = {
+  learn: { title: 'Learn', comp: Learn },
   'client-ai': { title: 'Client AI', comp: ClientAi },
   access: { title: 'Client access', comp: ClientAccess },
   home: { title: 'Overview', comp: Overview },
@@ -50,10 +52,12 @@ function BusinessModal({ onClose, onSaved }) {
   <//>`;
 }
 
-function Welcome({ onCreated, user, logout }) {
+function Welcome({ onCreated, user, logout, route }) {
   const [modal, setModal] = useState(null);
   const [directory, setDirectory] = useState(false);
   const accountant = user.role === 'accountant';
+  if (route.page === 'learn') return html`<main><header class="topbar"><a class="btn" href="#/">Back to workspace</a><h1>Learn</h1></header>
+    <div class="content"><${Learn} ctx=${{user, accountant}} query=${route.query} /></div></main>`;
   if (directory && accountant) return html`<main><header class="topbar"><button class="btn" onClick=${() => setDirectory(false)}>Back to workspace</button><h1>Client access</h1></header>
     <div class="content"><${ClientAccess} ctx=${{ businesses: [] }} /></div></main>`;
   return html`<div class="welcome">
@@ -62,7 +66,7 @@ function Welcome({ onCreated, user, logout }) {
     <p>${accountant ? 'Add a business to start its books, or create a client login and assign a business later.' : 'Your accountant has not assigned a business to this login yet.'}</p>
     <div class="welcome-actions">${accountant && html`<button class="btn primary lg" onClick=${() => setModal('business')}>Add your first business</button>
       <button class="btn lg" onClick=${() => setDirectory(true)}>Client access</button>`}</div>
-    <div class="welcome-actions"><button class="btn" onClick=${() => setModal('password')}>Change password</button><button class="btn" onClick=${logout}>Sign out</button></div>
+    <div class="welcome-actions"><a class="btn" href="#/learn">Learn</a><button class="btn" onClick=${() => setModal('password')}>Change password</button><button class="btn" onClick=${logout}>Sign out</button></div>
     ${modal === 'business' && html`<${BusinessModal} onClose=${() => setModal(null)} onSaved=${onCreated} />`}
     ${modal === 'password' && html`<${PasswordModal} onClose=${() => setModal(null)} />`}
   </div>`;
@@ -107,7 +111,7 @@ function App({ user, logout }) {
   useEffect(() => { if (unknown && probed !== route.bid) loadBiz().then(() => setProbed(route.bid)); }, [unknown, route.bid]);
   useEffect(() => {
     if (!bid || (unknown && probed !== route.bid)) return;
-    if (route.bid === bid && allowed(route.page)) localStorage.setItem(pref('business'), bid);
+    if ((route.bid === bid || (!route.bid && route.page === 'learn')) && allowed(route.page)) localStorage.setItem(pref('business'), bid);
     else location.replace(href(bid, 'home'));
   }, [bid, route.bid, route.page, unknown, probed]);
   const loadCats = () => bid && api(`/b/${bid}/categories`).then((d) => setCatData({ bid, ...d })).catch((e) => toast(e.message, 'error'));
@@ -119,7 +123,7 @@ function App({ user, logout }) {
 
   if (down) return html`<div class="welcome"><img class="logo-img" src="/icon.svg" alt="" width="64" height="64" /><h1>Nexgen_accounting is not running</h1><p>${down}</p><button class="btn primary" onClick=${() => location.reload()}>Try again</button></div>`;
   if (!businesses) return html`<div class="loading full">Loading…</div>`;
-  if (!businesses.length) return html`<${Welcome} user=${user} logout=${logout} onCreated=${async (id) => { await loadBiz(); go(id, 'home'); }} /><${Toasts} /><${Dialogs} />`;
+  if (!businesses.length) return html`<${Welcome} user=${user} logout=${logout} route=${route} onCreated=${async (id) => { await loadBiz(); go(id, 'home'); }} /><${Toasts} /><${Dialogs} />`;
   if (!biz || !catData || catData.bid !== bid) return html`<div class="loading full">Loading…</div>`;
 
   const reloadAll = () => { loadBiz(); loadCats(); setVersion((v) => v + 1); };
@@ -165,6 +169,7 @@ function App({ user, logout }) {
           </div>`}
         <//>`}
         <${NavItem} bid=${bid} page="home" current=${page} icon="home" label="Overview" />
+        <${NavItem} bid=${bid} page="learn" current=${page} icon="learn" label="Learn" />
         <${NavItem} bid=${bid} page="review" current=${page} icon="inbox" label="Review" count=${biz.reviewCount} warn />
         ${!accountant && user.ai?.model && html`<${NavItem} bid=${bid} page="client-ai" current=${page} icon="sparkle" label="Client AI" />`}
         <div class="nav-label">Data</div>

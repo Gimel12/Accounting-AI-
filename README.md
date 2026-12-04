@@ -53,6 +53,10 @@ A successful reply counts once toward that client’s allowance across all their
 
 Client chat sends the question, recent conversation, and a read-only summary of the selected business to the assigned model. The summary includes bookkeeping totals, date coverage and review counts. Original files remain in the document library. For a hosted vLLM deployment, configure `NEXGEN_LOCAL_AI_URL`, `NEXGEN_LOCAL_AI_MODEL`, `NEXGEN_LOCAL_AI_RUNTIME`, `NEXGEN_LOCAL_AI_TEMPERATURE` and `NEXGEN_LOCAL_AI_MAX_TOKENS`, then refresh the local catalog under **AI providers**.
 
+## Learn
+
+Open **Learn** in the sidebar for short, narrated client walkthroughs. The lessons cover first sign-in, importing a bank statement and checking an answer from Client AI. Each video includes English captions and a written walkthrough. You can share `/#/learn` with clients or use `/#/learn?lesson=upload` to point them directly to statement imports. The same tutorials are available from the welcome screen before a business is assigned.
+
 ## Daily use
 
 1. **Documents** — use **New folder** to organize each business’s files. Open a folder to
