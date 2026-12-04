@@ -3,7 +3,7 @@ export const lessons = [
     "id": "start",
     "title": "Get started",
     "description": "Sign in and find your way around your business workspace.",
-    "duration": 40,
+    "duration": 41,
     "steps": [
       {
         "title": "Sign in to your workspace",
@@ -35,7 +35,7 @@ export const lessons = [
     "id": "upload",
     "title": "Upload a bank statement",
     "description": "Import a statement and check the transactions it added.",
-    "duration": 42,
+    "duration": 41,
     "steps": [
       {
         "title": "Open Documents",
@@ -67,7 +67,7 @@ export const lessons = [
     "id": "ask",
     "title": "Ask AI about your business",
     "description": "Ask a question about your books and check the answer.",
-    "duration": 35,
+    "duration": 36,
     "steps": [
       {
         "title": "Open Client AI",
