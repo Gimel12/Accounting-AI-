@@ -188,7 +188,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     const row = effective(provider, userId);
     if (!row || !(provider === 'local' ? local.base : row.credential)) problem(400, 'Configure this provider and refresh its models first.');
     const model = JSON.parse(row.models).find(m => m.id === selection.model);
-    if (!model) problem(400, 'Select a model available to this client.');
+    if (!model) problem(400, 'Select an available model.');
     const effort = selection.effort;
     if (effort != null && effort !== '' && !model.efforts.includes(effort)) problem(400, 'Choose a supported reasoning level.');
     return { provider, model: model.id, ...(effort ? { effort } : {}) };
@@ -269,6 +269,21 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     save.run(target, provider, encrypted, JSON.stringify(models), new Date().toISOString());
     return settings(userId);
   }
+  function localCompletion({ model, effort, messages, tools, key, signal }) {
+    return request('local', key, '/chat/completions', { signal, timeout: 180000, payload: {
+      model, messages, max_tokens: local.maxTokens, temperature: local.temperature,
+      ...(effort ? { reasoning_effort: effort } : {}),
+      ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+    } });
+  }
+  // Only the accountant's server-side assistant supplies a tool catalog. Client chats remain text-only.
+  async function localAccountantModel({ model, effort, messages, tools, signal }) {
+    validated({ provider: 'local', model, effort });
+    const key = unseal(effective('local'));
+    const result = await localCompletion({ model, effort, messages, tools, signal, key });
+    if (key && JSON.stringify(result?.choices || []).includes(key)) problem(502, 'The local model returned an unusable response.');
+    return result;
+  }
   async function complete({ provider, model, effort, system, messages, signal, userId }) {
     validated({ provider, model, effort }, userId);
     const record = effective(provider, userId);
@@ -281,10 +296,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     let text;
     if (provider === 'local') {
       const conversation = system ? [{ role: 'system', content: system }, ...history] : history;
-      const result = await request(provider, key, '/chat/completions', { signal, timeout: 180000, payload: {
-        model, messages: conversation, max_tokens: local.maxTokens, temperature: local.temperature,
-        ...(effort ? { reasoning_effort: effort } : {}),
-      } });
+      const result = await localCompletion({ model, effort, messages: conversation, key, signal });
       text = result.choices?.[0]?.message?.content;
     } else if (provider === 'anthropic') {
       const result = await request(provider, key, '/messages', { signal, timeout: 180000, payload: {
@@ -309,7 +321,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     if (typeof text !== 'string' || !text.trim()) problem(502, 'The model returned no reply. Try a lower reasoning level or another model.');
     return text.trim();
   }
-  return { settings, validated, update, complete, close: () => db.close() };
+  return { settings, validated, update, complete, localAccountantModel, close: () => db.close() };
 }
 
 let singleton;
@@ -317,6 +329,7 @@ const service = () => singleton ||= createAiProviderService();
 export const providerSettings = userId => service().settings(userId);
 export const validateSelection = (selection, userId) => service().validated(selection, userId);
 export const completeAiChat = options => service().complete(options);
+export const runLocalAccountantModel = options => service().localAccountantModel(options);
 
 export function registerAiProviders(on, { requireClientAccount }) {
   const root = '/api/ai/providers';

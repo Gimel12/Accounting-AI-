@@ -33,3 +33,10 @@ CREATE TABLE IF NOT EXISTS client_ai_requests (
   PRIMARY KEY(user_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS client_ai_requests_usage ON client_ai_requests(user_id, day, state, expires);
+
+-- An absent row retains the practice's existing Anthropic assistant configuration.
+CREATE TABLE IF NOT EXISTS accountant_ai_preferences (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  effort TEXT
+);

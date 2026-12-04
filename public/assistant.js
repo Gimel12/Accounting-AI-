@@ -9,18 +9,39 @@ import { html, Component, useState, useEffect, useRef, api, toast, guard, Icon, 
 // ---------------------------------------------------------------------------
 // Whether the assistant is set up (shared by the bubble, Settings and the sidebar)
 // ---------------------------------------------------------------------------
-let known = null; const watchers = new Set();
-export const refreshAssistant = () => api('/assistant').then((s) => { known = s; watchers.forEach((f) => f(s)); return s; }).catch(() => null);
-export function useAssistant() {
-  const [s, setS] = useState(known);
-  useEffect(() => { watchers.add(setS); if (!known) refreshAssistant(); return () => { watchers.delete(setS); }; }, []);
-  return s;
+const statusByUser = new Map();
+const statusRequests = new Map();
+const watchers = new Set();
+export async function refreshAssistant(userId) {
+  const request = (statusRequests.get(userId) || 0) + 1;
+  statusRequests.set(userId, request);
+  try {
+    const status = await api('/assistant');
+    if (statusRequests.get(userId) === request) {
+      statusByUser.set(userId, status);
+      for (const listener of watchers) if (listener.userId === userId) listener.update(status);
+    }
+    return status;
+  } catch { return null; }
+}
+export function useAssistant(userId) {
+  const [status, setStatus] = useState(() => statusByUser.get(userId) || null);
+  useEffect(() => {
+    const listener = { userId, update: setStatus };
+    watchers.add(listener); refreshAssistant(userId);
+    return () => { watchers.delete(listener); };
+  }, [userId]);
+  return status;
 }
 
 const KEYS_URL = 'https://console.anthropic.com/settings/keys';
-const PRIVACY = 'When the assistant is on, your questions and the parts of the books it looks up to answer them (transactions, payees, totals) are sent to Anthropic’s Claude API over an encrypted connection. Nothing is sent while it is off.';
+const PRIVACY = 'Claude processes your questions and the bookkeeping details the assistant looks up to answer them.';
+const LOCAL_PRIVACY = 'Your local model server processes your questions and the bookkeeping details the assistant looks up.';
+const assistantModelLabel = s => s.provider === 'local'
+  ? ['Local', s.modelName || s.model, s.effort ? s.effort + ' reasoning' : 'Provider default reasoning'].join(' · ')
+  : 'Claude · ' + (s.modelName || s.model || 'Default model');
 
-function KeyForm({ label = 'Save key', onSaved }) {
+function KeyForm({ userId, label = 'Save key', onSaved }) {
   const [key, setKey] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const save = async () => {
     const k = key.trim();
@@ -28,8 +49,8 @@ function KeyForm({ label = 'Save key', onSaved }) {
     setBusy(true); setError('');
     try {
       const r = await api('/assistant/key', { method: 'PUT', body: { key: k } });
-      setKey(''); await refreshAssistant();
-      if (r.check?.ok) toast('The assistant is connected'); else toast(r.check?.message || 'Key saved', 'error');
+      setKey(''); await refreshAssistant(userId);
+      if (r.check?.ok) toast('Claude connection verified'); else toast(r.check?.message || 'Key saved', 'error');
       onSaved?.(r);
     } catch (e) { setError(e.message); }
     setBusy(false);
@@ -44,34 +65,117 @@ function KeyForm({ label = 'Save key', onSaved }) {
   </div>`;
 }
 
-/** The "AI assistant" card on the Settings page. */
-export function AssistantSettings() {
-  const s = useAssistant();
-  const [testing, setTesting] = useState(false); const [replacing, setReplacing] = useState(false);
-  useEffect(() => { refreshAssistant(); }, []);
-  if (!s) return html`<section class="card"><h3>AI assistant</h3><p class="muted">Loading…</p></section>`;
-  const test = async () => { setTesting(true); const r = await guard(() => api('/assistant/test', { method: 'POST' })); setTesting(false); if (r) toast(r.message, r.ok ? 'ok' : 'error'); };
-  const remove = async () => {
-    if (!(await confirmDialog({ title: 'Remove the Claude API key?', body: 'The assistant is switched off and nothing more is sent to Anthropic. Your conversations stay here, and you can add a key again at any time.', confirmLabel: 'Remove key', danger: true }))) return;
-    if (await guard(() => api('/assistant/key', { method: 'DELETE' }))) { await refreshAssistant(); setReplacing(false); toast('Key removed. The assistant is off.'); }
+function ClaudeConnection({ settings: s, userId }) {
+  const [testing, setTesting] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const test = async () => {
+    setTesting(true);
+    const r = await guard(() => api('/assistant/test', { method: 'POST' }));
+    setTesting(false);
+    if (r) toast(r.message, r.ok ? 'ok' : 'error');
   };
-  const setModel = async (model) => { if (await guard(() => api('/assistant/model', { method: 'PUT', body: { model } }))) { await refreshAssistant(); toast('Model changed'); } };
-  return html`<section class="card" id="assistant-settings">
-    <h3>AI assistant ${s.configured ? html`<span class="badge ok">On</span>` : html`<span class="badge">Off</span>`}</h3>
-    <p class="muted">Ask questions about your books and have changes made for you, from the chat bubble at the bottom right. It runs on Claude, with an API key from your own Anthropic account, so you pay Anthropic only for what you use.</p>
-    ${s.configured ? html`
-      <dl class="about">
-        <dt>API key</dt><dd>${s.source === 'env' ? 'Provided when the app was started' : html`Saved on this Mac, ending in <span class="mono">${s.hint.replace('…', '')}</span>`}</dd>
-        <dt>Model</dt><dd><select class="ai-model" aria-label="Model" value=${s.model} onChange=${(e) => setModel(e.target.value)}>${s.models.map((m) => html`<option key=${m.id} value=${m.id}>${m.name} · ${m.note}</option>`)}</select></dd>
+  const remove = async () => {
+    if (!(await confirmDialog({ title: 'Remove the Claude API key?', body: 'Assistants using the shared Claude connection will need a replacement key. Saved conversations stay available.', confirmLabel: 'Remove key', danger: true }))) return;
+    if (await guard(() => api('/assistant/key', { method: 'DELETE' }))) {
+      await refreshAssistant(userId); setReplacing(false); toast('Claude key removed');
+    }
+  };
+  const setModel = async model => {
+    if (await guard(() => api('/assistant/model', {method:'PUT',body:{model}}))) {
+      await refreshAssistant(userId); toast('Shared Claude model updated');
+    }
+  };
+  return html`<details class="my-assistant-connection"><summary>Shared Claude connection and model</summary>
+    ${s.configured ? html`<dl class="about">
+        <dt>API key</dt><dd>${s.source === 'env' ? 'Provided when the app started' : s.hint ? 'Saved on this Mac, ending in ' + s.hint.replace('…', '') : 'Saved on this Mac'}</dd>
+        <dt>Shared model</dt><dd><select class="ai-model" aria-label="Shared Claude model" value=${s.model} onChange=${e=>setModel(e.target.value)}>${s.models.map(m=>html`<option key=${m.id} value=${m.id}>${m.name} · ${m.note}</option>`)}</select></dd>
       </dl>
-      ${replacing && html`<${Field} label="New key" hint="It replaces the saved one as soon as Anthropic accepts it."><${KeyForm} label="Replace key" onSaved=${() => setReplacing(false)} /><//>`}
-      <div class="card-actions left">
-        <button class="btn" disabled=${testing} onClick=${test}><${Icon} name="zap" size=${14} />${testing ? 'Testing…' : 'Test the connection'}</button>
-        ${s.source !== 'env' && html`<button class="btn" onClick=${() => setReplacing(!replacing)}><${Icon} name="pencil" size=${14} />${replacing ? 'Cancel' : 'Replace the key'}</button>`}
-        ${s.source !== 'env' && html`<button class="btn danger-text" onClick=${remove}><${Icon} name="trash" size=${14} />Remove the key</button>`}
-      </div>` : html`
-      <${Field} label="Claude API key" hint=${html`Create one at <a class="link" href=${KEYS_URL} target="_blank" rel="noopener noreferrer">console.anthropic.com</a>, then paste it here. It is checked with Anthropic before it is saved.`}><${KeyForm} /><//>`}
-    <p class="muted small">${PRIVACY} The key is kept in a file only you can read, in the data folder on this Mac. It is not part of backups or of “Download everything”, and it is never shown again.</p>
+      ${replacing && html`<${KeyForm} userId=${userId} label="Replace key" onSaved=${()=>setReplacing(false)}/>`}
+      <div class="card-actions left"><button class="btn" disabled=${testing} onClick=${test}>${testing ? 'Testing…' : 'Test Claude connection'}</button>
+        ${s.source !== 'env' && html`<button class="btn" onClick=${()=>setReplacing(!replacing)}>${replacing ? 'Cancel' : 'Replace key'}</button><button class="btn danger-text" onClick=${remove}>Remove key</button>`}
+      </div>` : html`<p class="muted small">Create a Claude API key in your <a class="link" href=${KEYS_URL} target="_blank" rel="noopener noreferrer">Anthropic account</a>.</p>
+      <${KeyForm} userId=${userId}/>`}
+  </details>`;
+}
+
+export function AssistantSettings({ userId }) {
+  const status = useAssistant(userId);
+  const [saved,setSaved] = useState(null);
+  const [provider,setProvider] = useState('');
+  const [model,setModel] = useState('');
+  const [effort,setEffort] = useState('');
+  const [busy,setBusy] = useState('');
+  const [error,setError] = useState('');
+  const [notice,setNotice] = useState('');
+  const [attempt,setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    api('/assistant/preferences').then(p=>{
+      if (!live) return;
+      setSaved(p); setProvider(p.provider); setModel(p.provider === 'local' ? p.model : ''); setEffort(p.provider === 'local' ? p.effort || '' : ''); setError('');
+    }).catch(e=>{if(live)setError(e.message);});
+    return ()=>{live=false;};
+  }, [userId,attempt]);
+  const local = provider === 'local';
+  const choices = saved?.localModels || [];
+  const picked = choices.find(m=>m.id===model);
+  const dirty = !!saved && (provider !== saved.provider || (local && (model !== saved.model || effort !== (saved.effort || ''))));
+  const choose = value => {
+    setProvider(value); setError(''); setNotice('');
+    if (value === 'local' && !model) { setModel(choices[0]?.id || ''); setEffort(''); }
+  };
+  const scan = async () => {
+    if (busy) return;
+    setBusy('scan');setError('');setNotice('');
+    try {
+      const result = await api('/ai/providers/local',{method:'POST',body:{action:'refresh'}});
+      const models = result.providers.find(p=>p.id==='local')?.models || [];
+      setSaved(p=>({...p,localModels:models}));
+      const match = models.find(m=>m.id===model);
+      if (!match) {setModel(models[0]?.id || '');setEffort('');}
+      else if (effort && !match.efforts.includes(effort)) setEffort('');
+      setNotice('Local model list refreshed.');
+    }catch(e){setError(e.message);}finally{setBusy('');}
+  };
+  const save = async () => {
+    if (busy || !provider || (local && !picked)) return;
+    setBusy('save');setError('');setNotice('');
+    try {
+      const result = await api('/assistant/preferences',{method:'PUT',body:local ? {provider,model,effort:effort || null} : {provider:'anthropic'}});
+      setSaved(result);
+      const effective = await refreshAssistant(userId);
+      setNotice(effective ? 'Assistant settings saved.' : 'Settings saved. Reload to refresh the assistant status.');
+    }catch(e){setError(e.message);}finally{setBusy('');}
+  };
+  const claude = status?.claude || (status?.provider !== 'local' ? status : null);
+  return html`<section id="assistant-settings" class="card my-assistant" aria-labelledby="my-assistant-heading">
+    <div class="my-assistant-head"><div><h3 id="my-assistant-heading">My assistant</h3>
+      <p class="muted">Choose the model for your accountant chat. It can read and update the books in your current business.</p></div>
+      ${status && html`<span class=${status.configured ? 'badge ok' : 'badge'}>${status.configured ? 'On' : 'Off'}</span>`}
+    </div>
+    ${status && html`<p class="my-assistant-current" aria-label="Active accountant assistant"><${Icon} name="sparkle" size=${14}/>
+      <span><b>Currently using</b> ${status.configured ? assistantModelLabel(status) : status.provider === 'local' ? 'Local model unavailable' : 'Claude · connection required'}</span></p>`}
+    ${!saved && !error && html`<p class="muted" role="status">Loading assistant settings…</p>`}
+    ${saved && html`<div class="my-assistant-fields">
+      <${Field} label="Provider"><select aria-label="Provider" disabled=${!!busy} value=${provider} onChange=${e=>choose(e.target.value)}>
+        <option value="anthropic">Anthropic · Claude</option><option value="local">Local model</option></select><//>
+      ${local && html`<${Field} label="Model"><select aria-label="Model" disabled=${!!busy || !choices.length} value=${model} onChange=${e=>{setModel(e.target.value);setEffort('');setNotice('');setError('');}}>
+        ${!choices.length && html`<option value="">No local models available</option>`}
+        ${model && !picked && html`<option value=${model}>${model} (unavailable)</option>`}
+        ${choices.map(m=>html`<option key=${m.id} value=${m.id}>${m.label || m.id}</option>`)}</select><//>
+        ${picked?.efforts?.length > 0 && html`<${Field} label="Reasoning effort"><select aria-label="Reasoning effort" disabled=${!!busy} value=${effort} onChange=${e=>{setEffort(e.target.value);setNotice('');}}>
+          <option value="">Provider default${picked.defaultEffort ? ' · '+picked.defaultEffort : ''}</option>
+          ${picked.efforts.map(level=>html`<option key=${level} value=${level}>${level}</option>`)}</select><//>`}`}
+    </div>
+    <p class="muted small">${local ? LOCAL_PRIVACY : PRIVACY}</p>
+    ${local && !choices.length && html`<p class="muted small">Refresh the local model list to discover models on your server.</p>`}
+    <div class="my-assistant-actions"><button class="btn primary" disabled=${!!busy || (local && !picked)} onClick=${save}>${busy === 'save' ? 'Saving…' : 'Save assistant settings'}</button>
+      ${local && html`<button class="btn" disabled=${!!busy} onClick=${scan}><${Icon} name="refresh" size=${14}/>${busy === 'scan' ? 'Refreshing…' : 'Refresh local models'}</button>`}
+      ${dirty && !busy && html`<span class="muted small">Unsaved selection</span>`}
+    </div>
+    ${!local && claude && html`<${ClaudeConnection} settings=${claude} userId=${userId}/>`}`}
+    ${error && html`<div class="form-error" role="alert">${error} ${!saved && html`<button class="btn sm" onClick=${()=>setAttempt(v=>v+1)}>Retry</button>`}</div>`}
+    ${notice && html`<p class="ok-text small" role="status"><${Icon} name="check" size=${13}/>${notice}</p>`}
   </section>`;
 }
 
@@ -208,7 +312,7 @@ export class AssistantBoundary extends Component {
 
 export function Assistant({ ctx, route, open, setOpen }) {
   const { bid, biz, reloadAll } = ctx;
-  const settings = useAssistant();
+  const settings = useAssistant(ctx.user.id);
   const [chat, setChat] = useState(null);
   const [draft, setDraft] = useState(''); const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
@@ -227,7 +331,7 @@ export function Assistant({ ctx, route, open, setOpen }) {
     if (saved) api(`/b/${bid}/assistant/chats/${saved}`).then((c) => { if (current.current === bid) setChat(c); }).catch(() => localStorage.removeItem(chatKey));
     return () => { current.current = null; stop.current?.abort(); clearTimeout(reloadTimer.current); };
   }, [bid]);
-  useEffect(() => { if (open) { refreshAssistant(); setTimeout(() => input.current?.focus(), 30); } }, [open]);
+  useEffect(() => { if (open) { refreshAssistant(ctx.user.id); setTimeout(() => input.current?.focus(), 30); } }, [open]);
   useEffect(() => {
     const key = (e) => { if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); setOpen(!open); } };
     addEventListener('keydown', key); return () => removeEventListener('keydown', key);
@@ -351,10 +455,10 @@ export function Assistant({ ctx, route, open, setOpen }) {
     <div class="ai-list" ref=${list} onScroll=${(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
       ${!settings ? html`<div class="ai-empty muted">Loading…</div>` : !ready ? html`<div class="ai-setup">
         <span class="ai-mark lg"><${Icon} name="sparkle" size=${22} /></span>
-        <h3>Meet your bookkeeping assistant</h3>
-        <p>Ask about your numbers in plain words, or tell it what to do: categorize, clean up payees, add rules, prepare a period. It works on Claude and needs an API key from your Anthropic account.</p>
-        <${KeyForm} label="Turn on" />
-        <p class="muted small">Create a key at <a class="link" href=${KEYS_URL} target="_blank" rel="noopener noreferrer">console.anthropic.com</a>. ${PRIVACY} You can remove the key in <a class="link" href=${href(bid, 'settings')}>Settings</a>.</p>
+        <h3>Set up your assistant</h3>
+        <p>${settings.provider === 'local' ? 'Check the selected model and its connection in My assistant.' : 'Choose a local model or connect your Claude account in My assistant.'}</p>
+        <a class="btn primary" href=${href(bid,'settings',{section:'assistant'})} onClick=${()=>setOpen(false)}>Open My assistant settings</a>
+        ${settings.provider !== 'local' && html`<details class="my-assistant-connection"><summary>Connect Claude here</summary><${KeyForm} userId=${ctx.user.id} label="Connect Claude" /></details>`}
       </div>` : empty ? html`<div class="ai-empty">
         <span class="ai-mark lg"><${Icon} name="sparkle" size=${22} /></span>
         <h3>What would you like to know or change?</h3>
@@ -380,7 +484,7 @@ export function Assistant({ ctx, route, open, setOpen }) {
         ${busy ? html`<button class="ai-send stop" onClick=${() => stop.current?.abort()} aria-label="Stop" title="Stop"><${Icon} name="stop" size=${14} /></button>`
           : html`<button class="ai-send" disabled=${!text.trim()} onClick=${() => send()} aria-label="Send" title="Send (Enter)"><${Icon} name="send" size=${16} /></button>`}
       </div>
-      <div class="ai-fine">${settings.modelName} · Answers can be wrong: check what matters.</div>
+      <div class="ai-fine">${assistantModelLabel(settings)} · Check important figures against your reports.</div>
     </footer>`}
   </aside>`;
 }

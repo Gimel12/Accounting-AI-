@@ -85,18 +85,17 @@ can do nearly everything the screens can: categorize, mark as reviewed, split, a
 transactions and journal entries, manage categories, rules, payees and accounts, close
 the books, and open the right page next to the chat. `Cmd K` opens and closes it.
 
-**Turning it on.** It runs on Claude and needs an API key from your own Anthropic account
-(console.anthropic.com → API keys). Paste the key in the chat panel or in
-**Settings → AI assistant**. The same card tests the connection, replaces or removes the
-key, and chooses the model: Claude Fable 5.2 by default, or Claude Opus 5.5 at about half
-the cost. You pay Anthropic for what you use; there is no other charge.
+**Choose your accountant model.** Open **Settings → My assistant**. For the private
+model used by NexGen Trader, choose **Local model**, select the model and save.
+The choice follows your accountant login across businesses. To use Claude, select
+Anthropic and connect your Anthropic API key in the same section. Client model
+assignments and daily limits are managed separately in **Client access**.
 
-**Assistant data.** When the accountant enables the assistant and uses it,
-your messages and whatever the assistant looks up to answer them (transactions, payees,
-totals, category and account names) are sent to Anthropic's Claude API over an encrypted
-connection. Statement files are never sent. The key is kept in `data/assistant.json`,
-readable only by your user, outside the database: it is not in backups or in "Download
-everything", and the app never shows it again.
+**Assistant data.** The selected provider processes your chat messages, the current
+bookkeeping context and the results of any tool lookups. Local chats use the configured
+private inference server. Claude chats use Anthropic's API. The assistant cannot read
+original statement files. The app stores the accountant's Claude key in the private
+`data/assistant.json` file and excludes it from backups and “Download everything”.
 
 **Safeguards.**
 

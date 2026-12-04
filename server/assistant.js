@@ -20,6 +20,8 @@ import { refreshPayees } from './import.js';
 import { relinkRules } from './categorize.js';
 import { assistantSettings, publicSettings, saveKey, removeKey, saveModel, looksLikeKey, BASE_URL, MODELS } from './assistant-config.js';
 import { TOOL, API_TOOLS, checkInput, withoutNulls, ToolError, chartOfBooks } from './assistant-tools.js';
+import { accountantPreferences, saveAccountantPreferences, publicAccountantModel, accountantModel } from './accountant-model.js';
+import { askLocalAccountant } from './assistant-local.js';
 import { SYSTEM, contextBlock } from './assistant-prompt.js';
 
 // max_tokens: room for the model's thinking plus its answer. A request reserves the whole amount
@@ -157,6 +159,7 @@ async function askResilient(api, settings, chat, io) {
   let level = plainness; let step = tokenStep; let messages = chat.messages;
   let stripped = false; let unreadable = 0; let transient = 0; let waited = false; let sure = false;
   for (;;) {
+    io.verifyTurn();
     try {
       const message = await ask(api, settings, messages, level, TOKEN_STEPS[step], io);
       // Only now is a cure known to have worked, so only now is it kept.
@@ -232,7 +235,7 @@ async function verify(key, settings) {
 // ---------------------------------------------------------------------------
 // Saved conversations
 // ---------------------------------------------------------------------------
-const running = new Map(); // chat id -> AbortController of the turn in progress
+const running = new Map(); // chat ID -> accountant, selected model and controller for this in-flight reply
 
 function loadChat(bid, id) {
   const r = get('SELECT * FROM assistant_chats WHERE id=? AND business_id=?', Number(id) || 0, bid);
@@ -259,6 +262,30 @@ function closeOpenCalls(chat) {
 const unasked = (item) => (item.ask?.title ? item.ask.title.replace(/\?$/, '') : item.label);
 const addItem = (chat, item) => { const it = { id: (chat.state.seq = (chat.state.seq || 0) + 1), ...item }; chat.items.push(it); return it; };
 
+function changingModel(chat, settings) {
+  return (chat.state.provider || 'anthropic') !== settings.provider ||
+    (chat.state.model && chat.state.model !== settings.model);
+}
+function resumeOnNewModel(chat, priorItems, currentInput) {
+  const history = [];
+  let length = 0;
+  for (let i = priorItems - 1; i >= 0; i--) {
+    const item = chat.items[i];
+    let entry;
+    if (item.t === 'user' || item.t === 'assistant') entry = {role:item.t, text:item.text};
+    else if (item.t === 'tool') entry = {action:item.label, status:item.status};
+    else continue;
+    length += JSON.stringify(entry).length;
+    if (length > 32000) break;
+    history.push(entry);
+  }
+  const content = [];
+  if (history.length) content.push({type:'text', text:'Visible conversation before the accountant switched models. Completed actions have already run. Check the current books for details.\\n' + JSON.stringify(history.reverse())});
+  chat.messages = [{role:'user', content:[...content, ...currentInput]}];
+  delete chat.state.fingerprint;
+  if (chat.state.usage) chat.state.usage.last = 0;
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -276,21 +303,30 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
   const theKey = () => { const s = assistantSettings(); if (!s.key) bad('The assistant is not set up yet. Add a Claude API key in Settings.', 409); return s; };
 
   // ----- Setup -----
-  on('GET', '/api/assistant', () => publicSettings());
+  on('GET', '/api/assistant', c => publicAccountantModel(c.user));
+  on('GET', '/api/assistant/preferences', c => accountantPreferences(c.user));
+  on('PUT', '/api/assistant/preferences', async c => {
+    const saved = saveAccountantPreferences(c.user, await c.json());
+    for (const turn of running.values()) {
+      if (turn.userId === c.user.id && (turn.provider !== saved.provider || turn.model !== saved.model || turn.effort !== saved.effort)) turn.controller.abort();
+    }
+    return saved;
+  }, {quiet:true});
   on('PUT', '/api/assistant/key', async (c) => {
     const key = String((await c.json()).key ?? '').trim();
     if (!looksLikeKey(key)) bad('That does not look like a Claude API key. It starts with “sk-ant-” and has no spaces.');
     const check = await verify(key, assistantSettings());
     if (check.fatal) bad(check.message);
+    c.reauthorize();
     saveKey(key);
-    return { ...publicSettings(), check };
+    return { ...publicAccountantModel(c.user), check };
   }, { quiet: true });
-  on('DELETE', '/api/assistant/key', () => { removeKey(); return publicSettings(); }, { quiet: true });
+  on('DELETE', '/api/assistant/key', c => { removeKey(); return publicAccountantModel(c.user); }, { quiet: true });
   on('PUT', '/api/assistant/model', async (c) => {
     const { model } = await c.json();
     if (!MODELS.some((m) => m.id === model)) bad('Choose one of the listed models.');
     saveModel(model);
-    return publicSettings();
+    return publicAccountantModel(c.user);
   }, { quiet: true });
   on('POST', '/api/assistant/test', async () => { const s = theKey(); const check = await verify(s.key, s); return { ok: check.ok, message: check.ok ? `Connected to ${publicSettings().modelName}.` : check.message }; }, { quiet: true });
 
@@ -349,15 +385,20 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
   }
 
   /** Keep asking Claude and running its tools until it has nothing more to do, or needs a yes. */
-  async function loop(chat, io) {
-    const settings = theKey();
-    const api = client(settings.key);
+  async function loop(chat, io, settings, verifyTurn) {
+    const local = settings.provider === 'local';
+    const api = local ? null : client(settings.key);
     const { emit, signal } = io;
     const usage = (chat.state.usage ||= { in: 0, out: 0, read: 0, write: 0, last: 0 });
     for (let step = 0; ; step++) {
       if (signal.aborted) throw new Anthropic.APIUserAbortError();
       if (step >= MAX_STEPS) { emit('item', addItem(chat, { t: 'note', kind: 'info', text: 'The assistant stopped after many steps. Say “continue” if there is more to do.' })); return; }
-      const message = await askResilient(api, settings, chat, io);
+      verifyTurn();
+      const message = local
+        ? await askLocalAccountant({ model:settings.model, effort:settings.effort, system:SYSTEM, tools:API_TOOLS,
+          messages:chat.messages, signal:io.signal, emit:io.emit })
+        : await askResilient(api, settings, chat, io);
+      verifyTurn();
       const u = message.usage || {};
       usage.in += u.input_tokens || 0; usage.out += u.output_tokens || 0; usage.read += u.cache_read_input_tokens || 0; usage.write += u.cache_creation_input_tokens || 0;
       usage.last = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
@@ -365,7 +406,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       if (message.stop_reason === 'refusal') {
         // Declined by a safety filter: whatever arrived is incomplete and is not kept.
         emit('reset', {});
-        emit('item', addItem(chat, { t: 'note', kind: 'error', text: 'Claude declined to answer this request. Try wording it differently.' }));
+        emit('item', addItem(chat, { t: 'note', kind: 'error', text: 'The assistant declined to answer this request. Try wording it differently.' }));
         return;
       }
       const content = replayable(message.content);
@@ -379,7 +420,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       // A reply with neither words nor tool requests (only thinking) says nothing and is not kept.
       if (!calls.length && !content.some((b) => b.type === 'text' && b.text.trim())) {
         emit('reset', {});
-        emit('item', addItem(chat, { t: 'note', kind: 'info', text: message.stop_reason === 'max_tokens' ? 'Claude ran out of room before it could answer. Try asking for something smaller, or ask again.' : 'The assistant had nothing to add. Try asking again.' }));
+        emit('item', addItem(chat, { t: 'note', kind: 'info', text: message.stop_reason === 'max_tokens' ? 'The assistant ran out of room before it could answer. Try asking for something smaller, or ask again.' : 'The assistant had nothing to add. Try asking again.' }));
         return;
       }
       chat.messages.push({ role: 'assistant', content });
@@ -392,6 +433,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       // Run what can run now; anything that needs a yes waits for the user.
       const results = {}; const awaiting = [];
       for (const call of calls) {
+        verifyTurn();
         const tool = TOOL.get(call.name);
         // The saved conversation keeps the request exactly as Claude sent it; the tool gets a tidied copy.
         const tu = { id: call.id, name: call.name, input: tool && call.input && typeof call.input === 'object' ? withoutNulls(tool.schema, call.input) : call.input };
@@ -428,20 +470,37 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
   /** Stream a turn to the chat window as server-sent events. */
   async function streamTurn(c, chat, prepare) {
     if (running.has(chat.id)) bad('The assistant is still working on the previous message.', 409);
-    theKey();
+    const settings = accountantModel(c.user);
+    const switching = changingModel(chat, settings);
+    const previousItems = chat.items.length;
+    const verifyTurn = () => {
+      ac.signal.throwIfAborted();
+      c.authorizeBusiness();
+      const current = accountantModel(c.user);
+      if (current.provider !== settings.provider || current.model !== settings.model || current.effort !== settings.effort) {
+        bad('Your assistant model changed during this reply. Send the message again to continue with the selected model.', 409);
+      }
+    };
     const { res } = c;
     const ac = new AbortController();
-    running.set(chat.id, ac);
+    running.set(chat.id, {userId:c.user.id, provider:settings.provider, model:settings.model, effort:settings.effort, controller:ac});
     res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     const emit = (event, data) => { if (!res.writableEnded && !res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
     const ping = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': waiting\n\n'); }, 15000);
     res.on('close', () => { if (!res.writableEnded) ac.abort(); });
     try {
-      await prepare(emit);
+      const currentInput = await prepare(emit, switching, verifyTurn);
+      if (switching) resumeOnNewModel(chat, previousItems, currentInput);
+      chat.state.provider = settings.provider;
+      chat.state.model = settings.model;
       saveChat(chat);
-      await loop(chat, { emit, signal: ac.signal });
+      await loop(chat, { emit, signal: ac.signal, verifyTurn }, settings, verifyTurn);
     } catch (e) {
-      const why = explain(e);
+      let why;
+      if (ac.signal.aborted) why = {kind:'stopped', message:'Stopped.'};
+      else if (e.status && !(e instanceof Anthropic.APIError)) why = {kind:'error', message:e.message};
+      else if (settings.provider === 'local') why = {kind:'error', message:'The local model could not finish this reply. Check the local AI service and try again.'};
+      else why = explain(e);
       emit('reset', {});
       emit('item', addItem(chat, { t: 'note', kind: why.kind === 'stopped' ? 'info' : 'error', text: why.message }));
     } finally {
@@ -459,8 +518,8 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
     const text = String(b.text ?? '').trim();
     if (!text) bad('Write a message first.');
     if (text.length > MAX_TEXT) bad(`That message is too long (${MAX_TEXT} characters at most).`);
-    if ((chat.state.usage?.last || 0) > TOO_LONG_CHAT) bad('This conversation has become too long to continue. Start a new chat: the books keep everything that was done here.', 409);
-    return streamTurn(c, chat, (emit) => {
+    if ((chat.state.usage?.last || 0) > TOO_LONG_CHAT && !changingModel(chat, accountantModel(c.user))) bad('This conversation has become too long to continue. Start a new chat: the books keep everything that was done here.', 409);
+    return streamTurn(c, chat, (emit, switching) => {
       const s = chat.state; const blocks = [];
       // A question left unanswered counts as a no: the model is told, and the new message follows.
       if (s.pending) {
@@ -480,7 +539,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       const ids = (v) => (Array.isArray(v) ? v.filter((x) => Number.isInteger(x) && x > 0).slice(0, 200) : []);
       const view = b.view && typeof b.view === 'object' ? { page: String(b.view.page || ''), query: b.view.query && typeof b.view.query === 'object' ? b.view.query : {}, transaction: ids([b.view.transaction])[0] || null, selected: ids(b.view.selected) } : null;
       const chart = sha(chartOfBooks(c.bid));
-      blocks.push({ type: 'text', text: contextBlock(c.business, { today: today(), view, chart: !chat.messages.length || s.chart !== chart, notes: s.notes || [] }) }, { type: 'text', text });
+      blocks.push({ type: 'text', text: contextBlock(c.business, { today: today(), view, chart: !!switching || !chat.messages.length || s.chart !== chart, notes: s.notes || [] }) }, { type: 'text', text });
       s.chart = chart;
       s.notes = [];
       const last = chat.messages[chat.messages.length - 1];
@@ -490,6 +549,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       s.turn = { backup: null, seq0: 0, own: 0, mixed: false, wrote: false, lasting: false, steps: 0 };
       if (!chat.title) chat.title = clip(text.replace(/\s+/g, ' '), 70);
       emit('item', addItem(chat, { t: 'user', text }));
+      return blocks.filter(block => block.type === 'text');
     });
   }, { quiet: true });
 
@@ -498,9 +558,10 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
     const pending = chat.state.pending;
     if (!pending) bad('There is nothing waiting for an answer in this conversation.', 409);
     const decisions = b.decisions && typeof b.decisions === 'object' ? b.decisions : {};
-    return streamTurn(c, chat, async (emit) => {
+    return streamTurn(c, chat, async (emit, switching, verifyTurn) => {
       chat.state.turn ||= { backup: null, seq0: 0, own: 0, mixed: false, wrote: false, lasting: false, steps: 0 };
       for (const w of pending.awaiting) {
+        verifyTurn();
         const item = chat.items.find((x) => x.id === w.item) || addItem(chat, { t: 'tool', tool: w.name });
         if (decisions[w.item] === true) { Object.assign(item, { status: 'running' }); emit('item', item); pending.results[w.id] = await runTool(chat, { id: w.id, name: w.name, input: w.input }, item, emit); }
         else {
@@ -510,6 +571,10 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       }
       chat.messages.push({ role: 'user', content: pending.order.map((id) => pending.results[id]) });
       chat.state.pending = null;
+      if (switching) return [
+        {type:'text', text:contextBlock(c.business, {today:today(), chart:true})},
+        {type:'text', text:'The accountant has responded to the pending action confirmations. Summarize the outcome using the recorded action statuses above.'},
+      ];
     });
   }, { quiet: true });
 

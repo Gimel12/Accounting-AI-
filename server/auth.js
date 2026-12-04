@@ -366,3 +366,20 @@ export function authorize(user, route, params) {
 export function forgetBusiness(key) {
   access.prepare('DELETE FROM grants WHERE tenant_key=?').run(key);
 }
+
+function accountantId(user) {
+  if (user?.role !== 'accountant' || !Number.isSafeInteger(user.id)) refuse(403, 'An accountant login is required.');
+  return user.id;
+}
+export function ownLocalAssistant(user) {
+  return access.prepare('SELECT model,effort FROM accountant_ai_preferences WHERE user_id=?').get(accountantId(user)) || null;
+}
+export function setOwnLocalAssistant(user, selection) {
+  const id = accountantId(user);
+  if (!selection) {
+    access.prepare('DELETE FROM accountant_ai_preferences WHERE user_id=?').run(id);
+    return;
+  }
+  access.prepare('INSERT INTO accountant_ai_preferences(user_id,model,effort) VALUES(?,?,?) ' +
+    'ON CONFLICT(user_id) DO UPDATE SET model=excluded.model,effort=excluded.effort').run(id, selection.model, selection.effort ?? null);
+}

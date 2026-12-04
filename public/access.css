@@ -161,3 +161,16 @@
   .access-table .btn { padding: 0 5px; }
   .access-actions { justify-content: start; }
 }
+
+.my-assistant { scroll-margin-top: 12px; }
+.my-assistant-head, .my-assistant-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.my-assistant-head { align-items: start; justify-content: space-between; flex-wrap: nowrap; }
+.my-assistant-head .badge { flex: none; }
+.my-assistant-current { display: flex; align-items: center; gap: 7px; margin: 12px 0; background: #f1f6ef; border: 1px solid #dce6da; padding: 8px 10px; border-radius: 7px; color: #35533e; font-size: 13px; overflow-wrap: anywhere; }
+.my-assistant-current b { margin-right: 5px; }
+.my-assistant-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(165px,100%),1fr)); gap: 10px; margin-bottom: 9px; }
+.my-assistant-fields select { max-width: 100%; }
+.my-assistant-actions { margin: 12px 0 6px; }
+.my-assistant-connection { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 9px; }
+.my-assistant-connection summary { cursor: pointer; font-weight: 550; color: #455b4c; font-size: 13px; }
+.my-assistant-connection .about { margin: 10px 0; }

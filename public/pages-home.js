@@ -1,5 +1,5 @@
 import { ReviewProgress, REVIEW_STEPS } from './workflow.js';
-import { html, useState, api, useData, money, compactMoney, shortDate, longDate, dateTime, localDateTime, timeAgo, fileSize, go, href, plural, Icon, toast, guard, Field, confirmDialog, CategoryPicker, CatChip, Empty } from './lib.js';
+import { html, useState, useEffect, api, useData, money, compactMoney, shortDate, longDate, dateTime, localDateTime, timeAgo, fileSize, go, href, plural, Icon, toast, guard, Field, confirmDialog, CategoryPicker, CatChip, Empty } from './lib.js';
 import { Dropzone } from './pages-data.js';
 import { AssistantSettings, useAssistant } from './assistant.js';
 
@@ -181,7 +181,10 @@ export function Activity({ ctx }) {
 // =====================================================================
 const ENTITY_TYPES = ['', 'Sole proprietorship', 'LLC', 'S corporation', 'Corporation', 'Partnership', 'Nonprofit', 'Personal'];
 
-export function Settings({ ctx }) {
+export function Settings({ ctx, query }) {
+  useEffect(() => {
+    if (query?.get('section') === 'assistant') document.getElementById('assistant-settings')?.scrollIntoView({block:'start'});
+  }, [query?.get('section')]);
   const { bid, biz, reloadAll } = ctx;
   const [name, setName] = useState(biz.name);
   const [type, setType] = useState(biz.entity_type || '');
@@ -189,7 +192,7 @@ export function Settings({ ctx }) {
   const [backups, reloadBackups] = useData(() => api('/backups'), [ctx.version]);
   const [app] = useData(() => api('/app'), []);
   const [busy, setBusy] = useState(false);
-  const ai = useAssistant();
+  const ai = useAssistant(ctx.user.id);
   const patch = (body, done) => guard(async () => { await api(`/businesses/${bid}`, { method: 'PATCH', body }); toast(done); reloadAll(); });
   const closeBooks = async () => {
     if (!closeDate) return;
@@ -220,9 +223,10 @@ export function Settings({ ctx }) {
       <div class="card-actions"><button class="btn primary" disabled=${!name.trim() || (name === biz.name && type === (biz.entity_type || ''))} onClick=${() => patch({ name, entity_type: type }, 'Business updated')}>Save</button></div>
     </section>
 
+    <${AssistantSettings} userId=${ctx.user.id} />
     <section class="card"><h3>Client AI providers</h3><p class="muted">Manage shared provider connections, API keys and available models for client accounts.</p>
       <div class="card-actions left"><a class="btn" href=${href(bid,'access',{tab:'providers'})}>Manage AI providers</a></div></section>
-    <${AssistantSettings} />
+
 
     <section class="card">
       <h3>Close the books</h3>
@@ -254,7 +258,7 @@ export function Settings({ ctx }) {
       <dl class="about">
         <dt>Version</dt><dd>Nexgen_accounting ${app?.version || ''}</dd>
         <dt>Your data</dt><dd class="mono">${app?.dataDir || ''}</dd>
-        <dt>Privacy</dt><dd>${ai?.configured ? 'Your books are stored only on this computer. The AI assistant is on: your questions, and the parts of the books it looks up to answer them, are sent to Anthropic. Nothing else leaves this computer, and the app does not connect to your bank.' : 'Everything stays on this computer. The app does not connect to your bank or to any outside service. The optional AI assistant is off.'}</dd>
+        <dt>Assistant privacy</dt><dd>${!ai ? 'Loading assistant status…' : ai.provider === 'local' ? 'Your books are stored on the Mac mini. Your accountant assistant sends questions and relevant book details to your local model server.' : ai.configured ? 'Your books are stored on the Mac mini. Your accountant assistant sends questions and relevant book details to Anthropic.' : 'Your books are stored on the Mac mini. Your accountant assistant is off.'}</dd>
         <dt>Method</dt><dd>Cash basis. Statements are the source of truth: each one is checked against the bank's own totals when it is imported.</dd>
       </dl>
       <div class="card-actions left"><button class="btn" onClick=${async () => { if (await confirmDialog({ title: 'Quit Nexgen_accounting?', body: 'The app stops and this page will no longer load until you open Nexgen_accounting again. Your data is saved.', confirmLabel: 'Quit' })) { await guard(() => api('/quit', { method: 'POST' })); toast('Nexgen_accounting has stopped. You can close this tab.'); } }}>Quit the app</button></div>
