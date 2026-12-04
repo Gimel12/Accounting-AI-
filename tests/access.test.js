@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { hashSync } from 'bcryptjs';
 import test from 'node:test';
@@ -20,15 +21,17 @@ async function createBusiness(name) {
 }
 
 async function createClient(username, grants) {
+  const temporaryPassword = password();
   const initialPassword = password();
-  const saved = await owner.post('/access/users', { username, password: initialPassword, grants });
+  const saved = await owner.post('/access/users', { username, password: temporaryPassword, grants });
   assert.ok(saved.status >= 200 && saved.status < 300, saved.data.error);
   const users = await owner.call('/access/users');
   const user = users.data.find((row) => row.username === username);
   assert.equal(user.role, 'client');
   const client = owner.session();
-  const login = await client.login(username, initialPassword);
+  const login = await client.login(username, temporaryPassword);
   assert.equal(login.status, 200);
+  assert.equal((await client.post('/auth/password', {password:initialPassword})).status, 200);
   return { client, id: user.id, initialPassword, login };
 }
 
@@ -238,8 +241,94 @@ test('legacy logins keep their roles and their original books after the HTTPS cu
   const next = (await legacyOwner.post('/businesses', { name: 'New client books' })).data;
   migrate();
   const legacyClient = productionLike.session();
-  assert.equal((await legacyClient.login('legacy-client', clientPassword)).status, 200);
+  const legacyLogin = await legacyClient.login('legacy-client', clientPassword);
+  assert.equal(legacyLogin.status, 200);
+  assert.equal(legacyLogin.data.user.mustChangePassword, false);
   assert.deepEqual((await legacyClient.call('/businesses')).data.map(b => b.id), [books.id]);
   assert.equal((await legacyClient.call('/auth/session')).data.user.role, 'client');
   assert.equal((await legacyClient.call(`/b/${next.id}/overview`)).status, 404);
+});
+
+test('temporary credentials only open password setup, and a reset or clear immediately revokes sessions', async () => {
+  const bid = await createBusiness('Temporary-password test business');
+  const username = 'first-login-fixture';
+  const saved = await owner.post('/access/users', {username, grants:[{business_id:bid, permissions:['upload_files']}]});
+  assert.equal(saved.status, 200);
+  const {id, temporaryPassword} = saved.data;
+  assert.ok(temporaryPassword.length >= 20);
+  assert.equal(saved.data.mustChangePassword, true);
+  const second = await owner.post('/access/users', {username:'another-first-login'});
+  assert.notEqual(temporaryPassword, second.data.temporaryPassword);
+  assert.ok((await owner.call('/access/users')).data.every(u => !('temporaryPassword' in u)));
+
+  const setup = owner.session(), competing = owner.session();
+  const login = await setup.login(username, temporaryPassword);
+  assert.equal(login.status, 200);
+  assert.deepEqual(login.data.user.grants, []);
+  assert.equal(login.data.user.ai, null);
+  assert.equal((await setup.call('/auth/session')).data.user.mustChangePassword, true);
+  for (const path of ['/businesses', '/access/users', '/backups/download', '/b/' + bid + '/client-ai', '/b/' + bid + '/files']) {
+    assert.equal((await setup.call(path)).status, 403);
+  }
+  assert.equal((await setup.post('/auth/password', {password:temporaryPassword})).status, 400);
+  assert.equal((await competing.login(username, temporaryPassword)).status, 200);
+  const permanent = password(), alternative = password();
+  const attempts = await Promise.all([
+    setup.post('/auth/password', {password:permanent}),
+    competing.post('/auth/password', {password:alternative}),
+  ]);
+  assert.equal(attempts.filter(r => r.status === 200).length, 1);
+  const winner = attempts[0].status === 200 ? setup : competing;
+  const loser = winner === setup ? competing : setup;
+  assert.equal((await winner.call('/auth/session')).data.user.mustChangePassword, false);
+  assert.equal((await winner.call('/b/' + bid + '/files')).status, 200);
+  assert.equal((await loser.call('/b/' + bid + '/files')).status, 401);
+  assert.equal((await loser.login(username, temporaryPassword)).status, 401);
+
+  const reset = await owner.patch('/access/users/' + id, {resetPassword:true});
+  assert.equal(reset.status, 200);
+  assert.notEqual(reset.data.temporaryPassword, temporaryPassword);
+  assert.equal((await winner.call('/b/' + bid + '/files')).status, 401);
+  assert.equal((await loser.login(username, reset.data.temporaryPassword)).data.user.mustChangePassword, true);
+  const cleared = await owner.patch('/access/users/' + id, {clearPassword:true});
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.hasPassword, false);
+  assert.equal((await loser.call('/auth/session')).data.user, null);
+  assert.equal((await loser.login(username, reset.data.temporaryPassword)).status, 401);
+  assert.equal((await loser.login(username, '')).status, 401);
+  assert.equal((await owner.patch('/access/users/' + id, {password:password(),clearPassword:true})).status, 400);
+  const supplied = password();
+  assert.equal((await owner.patch('/access/users/' + id, {password:supplied})).status, 200);
+  assert.equal((await loser.login(username, supplied)).data.user.mustChangePassword, true);
+});
+
+test('an existing permanent client password and session survive upgrading the identity database', async () => {
+  let service = await startServer();
+  const directory = service.data;
+  try {
+    const bid = (await service.post('/businesses', {name:'Migrated client'})).data.id;
+    const credentials = await service.post('/access/users', {username:'before-upgrade', grants:[{business_id:bid,permissions:[]}]});
+    const visitor = service.session(), permanent = password();
+    assert.equal((await visitor.login('before-upgrade', credentials.data.temporaryPassword)).status, 200);
+    assert.equal((await visitor.post('/auth/password', {password:permanent})).status, 200);
+    const previousCookie = visitor.cookie();
+    await service.stop({keep:true});
+    service = null;
+    const oldDb = new DatabaseSync(join(directory, 'access.sqlite'));
+    try { oldDb.exec('DROP TABLE client_ai_requests; DROP TABLE client_ai_settings; ALTER TABLE users DROP COLUMN must_change_password;'); }
+    finally { oldDb.close(); }
+    service = await startServer({data:directory});
+    const after = service.session();
+    const existing = await after.call('/auth/session', {headers:{Cookie:previousCookie}});
+    assert.equal(existing.data.user?.mustChangePassword, false);
+    assert.deepEqual(existing.data.user.grants.map(g => g.business_id), [bid]);
+    const login = await after.login('before-upgrade', permanent);
+    assert.equal(login.status, 200);
+    assert.equal(login.data.user.mustChangePassword, false);
+    assert.equal(login.data.user.ai.provider, null);
+    assert.equal((await after.call('/b/' + bid + '/overview')).status, 200);
+  } finally {
+    if (service) await service.stop();
+    else rmSync(directory,{recursive:true,force:true});
+  }
 });

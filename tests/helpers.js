@@ -23,8 +23,10 @@ export async function startServer({ env = {}, data: existingData } = {}) {
     });
   }
   const port = 21000 + Math.floor(Math.random() * 20000);
-  // Tests never inherit a real Claude key or endpoint from the shell that runs them.
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js', '--host', '127.0.0.1', '--port', String(port), '--data', data], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NEXGEN_PUBLIC_ORIGIN: '', CUADRA_AI_KEY: '', CUADRA_AI_BASE_URL: 'http://127.0.0.1:9', ...env } });
+  // An isolated server may only use provider endpoints and key files selected by the fixture.
+  const isolatedEnv = { ...process.env };
+  for (const key of Object.keys(isolatedEnv)) if (key.startsWith('NEXGEN_LOCAL_AI_') || key === 'NEXGEN_PROVIDER_MASTER_KEY_FILE') delete isolatedEnv[key];
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js', '--host', '127.0.0.1', '--port', String(port), '--data', data], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...isolatedEnv, NEXGEN_PUBLIC_ORIGIN: '', CUADRA_AI_KEY: '', CUADRA_AI_BASE_URL: 'http://127.0.0.1:9', ...env } });
   let log = '';
   child.stderr.on('data', (d) => { log += d; });
   await new Promise((resolve, reject) => {

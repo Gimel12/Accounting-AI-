@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { chmodSync, closeSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compare as compareBcrypt } from 'bcryptjs';
+import { createClientAiAccess } from './client-ai-access.js';
 import { DATA_DIR, all, get } from './db.js';
 
 export const PUBLIC_ORIGIN = process.env.NEXGEN_PUBLIC_ORIGIN ? new URL(process.env.NEXGEN_PUBLIC_ORIGIN).origin : null;
@@ -44,6 +45,12 @@ atomic(() => {
     }
   }
   access.prepare('INSERT INTO access_migrations(name) VALUES(?)').run(migration);
+});
+// Existing accounts already have permanent credentials.
+atomic(() => {
+  if (!access.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'must_change_password')) {
+    access.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+  }
 });
 const usersById = (id) => access.prepare('SELECT * FROM users WHERE id=?').get(id);
 const usersByName = (name) => access.prepare('SELECT * FROM users WHERE username=?').get(name);
@@ -90,11 +97,36 @@ function setGrants(id, list) {
   const insert = access.prepare('INSERT INTO grants(user_id,business_id,tenant_key,permissions) VALUES(?,?,?,?)');
   for (const g of list) insert.run(id, g.business_id, g.tenant_key, JSON.stringify(g.permissions));
 }
-function publicUser(row) {
+function currentTenantKey(userId, businessId) {
+  const row = usersById(userId);
+  if (!row || row.role !== 'client' || !row.active || row.must_change_password || !row.password_hash) return null;
+  const key = get('SELECT tenant_key FROM businesses WHERE id=?', businessId)?.tenant_key;
+  if (!key) return null;
+  return access.prepare('SELECT tenant_key FROM grants WHERE user_id=? AND business_id=? AND tenant_key=?').get(userId, businessId, key)?.tenant_key ?? null;
+}
+const clientAi = createClientAiAccess(access, atomic, currentTenantKey);
+export const clientAiStatus = clientAi.status;
+export const reserveClientAi = clientAi.reserve;
+export const finishClientAi = clientAi.finish;
+export const releaseClientAi = clientAi.release;
+export const getClientChatStore = () => access;
+
+function clientAccount(id) {
+  const row = usersById(Number(id) || 0);
+  if (!row) refuse(404, 'User not found.');
+  if (row.role !== 'client') refuse(403, 'Select a client account.');
+  return row;
+}
+export const requireClientAccount = id => publicUser(clientAccount(id));
+
+function publicUser(row, session = false) {
+  const info = {id: row.id, username: row.username, role: row.role, active: !!row.active,
+    mustChangePassword: !!row.must_change_password, hasPassword: !!row.password_hash};
+  if (session && info.mustChangePassword) return {...info, grants:[], ai:null};
   const grants = access.prepare('SELECT business_id,tenant_key,permissions FROM grants WHERE user_id=? ORDER BY business_id').all(row.id)
     .filter(g => get('SELECT 1 AS found FROM businesses WHERE id=? AND tenant_key=?', g.business_id, g.tenant_key))
     .map(g => ({business_id:g.business_id, permissions:JSON.parse(g.permissions)}));
-  return { id: row.id, username: row.username, role: row.role, active: !!row.active, grants };
+  return {...info, grants, ai: row.role === 'client' ? clientAi.status(row.id) : null};
 }
 function tokenHash(req) {
   const pair = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(COOKIE + '='));
@@ -105,7 +137,7 @@ export function principal(req) {
   const hash = tokenHash(req);
   if (!hash) return null;
   const row = access.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.active=1').get(hash, now());
-  return row ? publicUser(row) : null;
+  return row ? publicUser(row, true) : null;
 }
 function setCookie(res, value, seconds) {
   res.setHeader('Set-Cookie', COOKIE + '=' + value + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + seconds + (PUBLIC_ORIGIN ? '; Secure' : ''));
@@ -152,7 +184,7 @@ async function checkCredential(username, password, req) {
     const ok = await matches(password, row?.password_hash || dummy);
     // A reset or disable may finish during the asynchronous password check.
     const current = row && usersById(row.id);
-    if (!ok || !current?.active || current.password_hash !== row.password_hash || current.username !== row.username) refuse(401, 'Incorrect username or password.');
+    if (!ok || !current?.active || !current.password_hash || current.password_hash !== row.password_hash || current.username !== row.username) refuse(401, 'Incorrect username or password.');
     if (row.password_hash.startsWith('$2')) {
       const hash = await hashPassword(password);
       const update = access.prepare('UPDATE users SET password_hash=? WHERE id=? AND password_hash=? AND username=? AND active=1').run(hash, row.id, row.password_hash, row.username);
@@ -166,9 +198,9 @@ async function checkCredential(username, password, req) {
 function onlyFields(b, allowed) {
   if (Object.keys(b).some(k => !allowed.includes(k))) refuse(400, 'This account setting cannot be changed here.');
 }
-function insertUser(name, hash, role, grants) {
+function insertUser(name, hash, role, grants, temporary = false) {
   if (usersByName(name)) refuse(409, 'That username is already in use.');
-  const id = Number(access.prepare('INSERT INTO users(username,password_hash,role) VALUES(?,?,?)').run(name, hash, role).lastInsertRowid);
+  const id = Number(access.prepare('INSERT INTO users(username,password_hash,role,must_change_password) VALUES(?,?,?,?)').run(name, hash, role, Number(temporary)).lastInsertRowid);
   setGrants(id, grants);
   return publicUser(usersById(id));
 }
@@ -203,8 +235,14 @@ export function registerAuth(on) {
   on('POST', '/api/auth/login', async c => {
     const b = await c.json();
     const row = await checkCredential(b.username, b.password, c.req);
-    issueSession(c, row.id);
-    return { user: publicUser(row) };
+    return atomic(() => {
+      const current = usersById(row.id);
+      if (!current?.active || !current.password_hash || current.password_hash !== row.password_hash || current.username !== row.username) {
+        refuse(401, 'Your login changed. Sign in again.');
+      }
+      issueSession(c, current.id);
+      return { user: publicUser(current, true) };
+    });
   }, quiet);
   on('POST', '/api/auth/logout', c => {
     access.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash(c.req));
@@ -214,46 +252,66 @@ export function registerAuth(on) {
   on('POST', '/api/auth/password', async c => {
     const b = await c.json();
     checkNewPassword(b.password);
-    const row = await checkCredential(c.user.username, b.currentPassword, c.req);
+    const row = c.user.mustChangePassword ? usersById(c.user.id) : await checkCredential(c.user.username, b.currentPassword, c.req);
+    if (row.must_change_password && await matches(b.password, row.password_hash)) refuse(400, 'Choose a permanent password different from your temporary password.');
     const hash = await hashPassword(b.password);
     c.reauthorize();
-    atomic(() => {
-      const n = access.prepare('UPDATE users SET password_hash=? WHERE id=? AND password_hash=? AND active=1').run(hash, row.id, row.password_hash);
+    return atomic(() => {
+      const n = access.prepare('UPDATE users SET password_hash=?,must_change_password=0 WHERE id=? AND password_hash=? AND active=1')
+        .run(hash, row.id, row.password_hash);
       if (!n.changes) refuse(409, 'Your credentials changed. Sign in again.');
       access.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
       issueSession(c, row.id);
+      return {ok:true, user:publicUser(usersById(row.id), true)};
     });
-    return {ok:true};
   }, quiet);
-  on('GET', '/api/access/users', () => access.prepare('SELECT * FROM users ORDER BY username').all().map(publicUser), quiet);
+  on('GET', '/api/access/users', () => access.prepare('SELECT * FROM users ORDER BY username').all().map(row => publicUser(row)), quiet);
   on('POST', '/api/access/users', async c => {
     const b = await c.json();
-    onlyFields(b, ['username','password','grants']);
+    onlyFields(b, ['username','password','grants','ai']);
     const name = usernameOf(b.username);
-    checkNewPassword(b.password);
-    const hash = await hashPassword(b.password);
+    const temporaryPassword = 'password' in b ? b.password : randomBytes(24).toString('base64url');
+    checkNewPassword(temporaryPassword);
+    const hash = await hashPassword(temporaryPassword);
+    const validate = 'ai' in b ? (await import('./ai-providers.js')).validateSelection : null;
     c.reauthorize();
-    return atomic(() => insertUser(name, hash, 'client', checkedGrants(b.grants ?? [])));
+    return atomic(() => {
+      const user = insertUser(name, hash, 'client', checkedGrants(b.grants ?? []), true);
+      if ('ai' in b) clientAi.configure(user.id, b.ai, validate);
+      return {...publicUser(usersById(user.id)), temporaryPassword};
+    });
   }, quiet);
   on('PATCH', '/api/access/users/:id', async c => {
     const b = await c.json();
-    onlyFields(b, ['username','password','grants','active']);
+    onlyFields(b, ['username','password','grants','active','ai','resetPassword','clearPassword']);
     const id = Number(c.params.id) || 0;
+    const before = clientAccount(id);
     const name = 'username' in b ? usernameOf(b.username) : undefined;
     if ('active' in b && typeof b.active !== 'boolean') refuse(400, 'Choose whether this login is active.');
-    let hash;
-    if ('password' in b) { checkNewPassword(b.password); hash = await hashPassword(b.password); }
+    const actions = ['password','resetPassword','clearPassword'].filter(k => k in b);
+    if (actions.length > 1 || ('resetPassword' in b && b.resetPassword !== true) || ('clearPassword' in b && b.clearPassword !== true)) {
+      refuse(400, 'Choose a single password action.');
+    }
+    let hash, temporaryPassword;
+    if ('password' in b || b.resetPassword) {
+      temporaryPassword = b.resetPassword ? randomBytes(24).toString('base64url') : b.password;
+      checkNewPassword(temporaryPassword);
+      hash = await hashPassword(temporaryPassword);
+    } else if (b.clearPassword) hash = '';
+    const validate = 'ai' in b ? (await import('./ai-providers.js')).validateSelection : null;
     c.reauthorize();
     return atomic(() => {
-      const found = usersById(id);
-      if (!found) refuse(404, 'User not found.');
-      if (found.role !== 'client') refuse(403, 'Use your profile to change your accountant password.');
+      const found = clientAccount(id);
+      if (hash !== undefined && found.password_hash !== before.password_hash) refuse(409, 'Another password change finished first. Reload the account and try again.');
       if (name && usersByName(name) && usersByName(name).id !== id) refuse(409, 'That username is already in use.');
       if ('grants' in b) setGrants(id, checkedGrants(b.grants));
-      access.prepare('UPDATE users SET username=?, password_hash=?, active=? WHERE id=?')
-        .run(name ?? found.username, hash ?? found.password_hash, 'active' in b ? Number(b.active) : found.active, id);
-      if (hash || b.active === false || (name && name !== found.username)) access.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-      return publicUser(usersById(id));
+      if ('ai' in b) clientAi.configure(id, b.ai, validate, id);
+      access.prepare('UPDATE users SET username=?,password_hash=?,must_change_password=?,active=? WHERE id=?')
+        .run(name ?? found.username, hash ?? found.password_hash, hash !== undefined ? 1 : found.must_change_password,
+          'active' in b ? Number(b.active) : found.active, id);
+      if (hash !== undefined || b.active === false || (name && name !== found.username)) access.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+      const user = publicUser(usersById(id));
+      return temporaryPassword ? {...user, temporaryPassword} : user;
     });
   }, quiet);
 }
@@ -289,12 +347,15 @@ const publicRoutes = new Set(['/api/auth/login','/api/auth/logout','/api/auth/se
 export function authorize(user, route, params) {
   if (publicRoutes.has(route.path)) return;
   if (!user) refuse(401, 'Please sign in.');
-  if (user.role === 'accountant' || route.path === '/api/auth/password' || (route.method === 'GET' && route.path === '/api/businesses')) return;
+  if (route.path === '/api/auth/password') return;
+  if (user.mustChangePassword) refuse(403, 'Set your permanent password before opening the workspace.');
+  if (user.role === 'accountant' || (route.method === 'GET' && route.path === '/api/businesses')) return;
   const prefix = '/api/b/:bid';
   if (route.path.startsWith(prefix + '/')) {
     const path = route.path.slice(prefix.length);
     const bid = Number(params.bid);
     requirePermission(user, bid);
+    if ((path === '/client-ai' && route.method === 'GET') || (path === '/client-ai/messages' && route.method === 'POST')) return;
     if (route.method === 'GET' && read.has(path)) return;
     const permission = writes.get(route.method + ' ' + path);
     if (permission) return requirePermission(user, bid, permission);

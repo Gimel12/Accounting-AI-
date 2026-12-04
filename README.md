@@ -41,9 +41,17 @@ secure session cookies. Keep the host’s shutdown route (`/api/quit`) private.
 1. Sign in as the accountant and create the client’s business from the business switcher.
 2. Open **Client access**, create a login and select the business or businesses the client can see.
 3. An assigned business starts with read access. Choose permissions for supporting file uploads, folder organization, bank statement imports, document deletion, and individual bookkeeping tasks.
-4. Give the client their username, password and the address of your sign-in page. Return to **Client access** to change permissions, reset a password or disable access.
+4. Copy the temporary sign-in details and share them privately with the client. The client must choose a new password before opening the books. Under **Client access** you can reset a password to issue new temporary credentials, clear it to stop password sign-in, or suspend the whole account. Each action revokes the client’s existing sessions.
 
-Backups, the AI assistant, business administration and client access management are accountant-only.
+Backups, the accountant’s write-capable assistant, business administration and client access management are accountant-only.
+
+### Client AI
+
+In **Client access → AI providers**, save a practice API key for xAI, OpenAI, or Anthropic. Model discovery populates the list for the credential. You can also configure a dedicated key in an individual client’s settings. In **Edit access**, choose the provider, model, supported reasoning level and daily message allowance. A client can use **Client AI** in their assigned business. The accountant can review the client’s conversation history.
+
+A successful reply counts once toward that client’s allowance across all their businesses. The day resets at midnight in **America/New_York**. Failed replies release their reserved message. The same rules apply to the local provider, and administrators may choose an unlimited allowance.
+
+Client chat sends the question, recent conversation, and a read-only summary of the selected business to the assigned model. The summary includes bookkeeping totals, date coverage and review counts. Original files remain in the document library. For a hosted vLLM deployment, configure `NEXGEN_LOCAL_AI_URL`, `NEXGEN_LOCAL_AI_MODEL`, `NEXGEN_LOCAL_AI_RUNTIME`, `NEXGEN_LOCAL_AI_TEMPERATURE` and `NEXGEN_LOCAL_AI_MAX_TOKENS`, then refresh the local catalog under **AI providers**.
 
 ## Daily use
 
@@ -135,14 +143,14 @@ matter against the reports.
 ## Your data and backups
 
 The `data` folder holds `cuadra.db` (books, document folders, and supporting file contents), `uploads/` (original bank statements),
-and `access.sqlite` (users, permission grants, and sessions). The folder is git-ignored on purpose.
+and `access.sqlite` (users, permission grants, sessions, client conversations and message use). The folder is git-ignored on purpose.
 
 Backups are automatic: when the app starts, every few hours while you work, before
 anything is deleted, before a restore and before an app update. They are kept in
 `data/backups` and can be restored from **Settings → Backups**. That protects against
 accidental bookkeeping changes. A host or disk failure can also destroy these local copies.
 The accountant can export the books, statements, folders, and supporting files with **Download everything (.zip)**.
-A full host recovery also needs a separate copy of the identity database and configuration.
+A full host recovery also needs the identity database, `provider-settings.sqlite` and its separate encryption key, and the service configuration. The books ZIP excludes credentials. For a hosted installation, point `NEXGEN_PROVIDER_MASTER_KEY_FILE` at a protected file in the host’s private configuration directory and include it in the private host backup.
 
 To restore a downloaded zip by hand: quit the app, replace `data/cuadra.db` with the one
 in the zip, put its `uploads` folder next to it, and start the app again.

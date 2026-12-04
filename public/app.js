@@ -1,3 +1,4 @@
+import { ClientAi } from './client-ai.js';
 import { Documents } from './documents.js';
 import { AuthGate, PasswordModal } from './auth.js';
 import { ClientAccess } from './access.js';
@@ -9,6 +10,7 @@ import { ProfitLoss, BalanceSheet, Insights } from './reports.js';
 import { Assistant, AssistantBoundary } from './assistant.js';
 
 const PAGES = {
+  'client-ai': { title: 'Client AI', comp: ClientAi },
   access: { title: 'Client access', comp: ClientAccess },
   home: { title: 'Overview', comp: Overview },
   review: { title: 'Review', comp: Review },
@@ -96,7 +98,7 @@ function App({ user, logout }) {
   const biz = businesses?.find((b) => b.id === bid);
   const grants = user.grants?.find(g => g.business_id === bid)?.permissions || [];
   const can = permission => accountant || grants.includes(permission);
-  const allowed = name => Object.hasOwn(PAGES, name) && (accountant || !['settings', 'access'].includes(name));
+  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'client-ai' ? !accountant : accountant || !['settings', 'access'].includes(name));
   const page = allowed(route.page) ? route.page : 'home';
 
   // A link can point at a business created in another tab: refresh the list once before giving up on it.
@@ -164,6 +166,7 @@ function App({ user, logout }) {
         <//>`}
         <${NavItem} bid=${bid} page="home" current=${page} icon="home" label="Overview" />
         <${NavItem} bid=${bid} page="review" current=${page} icon="inbox" label="Review" count=${biz.reviewCount} warn />
+        ${!accountant && user.ai?.model && html`<${NavItem} bid=${bid} page="client-ai" current=${page} icon="sparkle" label="Client AI" />`}
         <div class="nav-label">Data</div>
         <${NavItem} bid=${bid} page="accounts" current=${page} icon="wallet" label="Accounts" />
         <${NavItem} bid=${bid} page="transactions" current=${page} icon="list" label="Transactions" />

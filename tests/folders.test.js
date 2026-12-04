@@ -41,6 +41,7 @@ async function client(session, username, book, permissions) {
   }));
   const profile = session.session();
   ok(await profile.login(username, password));
+  ok(await profile.post('/auth/password', { password: randomBytes(24).toString('base64url') }));
   return {
     profile, id,
     setPermissions: (permissions) => session.patch('/access/users/' + id, { grants: [{ business_id: book.id, permissions }] }),

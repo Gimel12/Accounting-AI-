@@ -15,8 +15,10 @@ import { xlsx } from './xlsx.js';
 import { TYPE_LABELS } from './categories.js';
 import { registerDocumentLibrary, uploadDestination } from './document-library.js';
 import { registerAssistant } from './assistant.js';
+import { registerAiProviders } from './ai-providers.js';
+import { registerClientChat } from './client-chat.js';
 
-import { authorize, principal, registerAuth, requirePermission, hasPermission, forgetBusiness, PUBLIC_ORIGIN } from './auth.js';
+import { authorize, principal, registerAuth, requireClientAccount, requirePermission, hasPermission, forgetBusiness, PUBLIC_ORIGIN } from './auth.js';
 
 const PUBLIC = join(ROOT, 'public');
 const MAX_BODY = 30 * 1024 * 1024;
@@ -192,6 +194,8 @@ function businessSummary({tenant_key: _privateKey, ...b}) {
 const theBusiness = (id) => get('SELECT * FROM businesses WHERE id=?', Number(id) || 0) || bad('Business not found', 404);
 
 registerAuth(on);
+registerAiProviders(on, {requireClientAccount});
+registerClientChat({on, onB, today});
 on('GET', '/api/app', () => ({ name: 'Nexgen_accounting', version: VERSION, schema: SCHEMA_VERSION, dataDir: DATA_DIR, backupDir: BACKUP_DIR, node: process.version, lastBackup: lastBackup() }));
 on('GET', '/api/businesses', c => all('SELECT * FROM businesses ORDER BY id')
   .filter(b => c.user.role === 'accountant' || c.user.grants.some(g => g.business_id === b.id))

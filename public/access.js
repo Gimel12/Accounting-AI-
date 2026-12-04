@@ -1,4 +1,6 @@
-import { html, useState, useEffect, api, Icon, Field, Modal, toast } from './lib.js';
+import { useCatalog, ClientAiFields, SharedProviders } from './ai-providers.js';
+import { ChatHistory } from './client-ai.js';
+import { html, useState, useEffect, api, Icon, Field, Modal, toast, go, confirmDialog, Popover } from './lib.js';
 
 const PERMISSIONS = [
   ['upload_files', 'Upload supporting files', 'Save receipts, invoices and other files in the document library.'],
@@ -27,9 +29,12 @@ function GrantEditor({ business, permissions, onChange }) {
 }
 
 function EditClient({ client, businesses, onClose, onSaved }) {
+  const catalog = useCatalog(client?.id);
   const [username, setUsername] = useState(client?.username || '');
   const [password, setPassword] = useState('');
-  const [show, setShow] = useState(false);
+  const [customTemp, setCustomTemp] = useState(false);
+  const [config, setConfig] = useState(() => ({ provider: client?.ai?.provider || '', model: client?.ai?.model || '', effort: client?.ai?.effort || '',
+    unlimited: client?.ai?.model ? client.ai.dailyLimit === null : false, limit: String(client?.ai?.dailyLimit ?? 20) }));
   const [active, setActive] = useState(client ? Boolean(client.active) : true);
   const [grants, setGrants] = useState(() => Object.fromEntries((client?.grants || []).map(g => [g.business_id, g.permissions])));
   const [busy, setBusy] = useState(false);
@@ -42,34 +47,71 @@ function EditClient({ client, businesses, onClose, onSaved }) {
   const save = async (e) => {
     e.preventDefault(); setBusy(true); setError('');
     const body = { username: username.trim(), grants: Object.entries(grants).map(([business_id, permissions]) => ({ business_id: Number(business_id), permissions })) };
-    if (password) body.password = password;
+    if (!client && customTemp) body.password = password;
+    const ai = {provider:config.provider || null,model:config.provider ? config.model || null : null,
+      effort:config.provider && config.effort ? config.effort : null, dailyLimit:config.provider && !config.unlimited ? Number(config.limit) : null};
+    if (!client || JSON.stringify([ai.provider,ai.model,ai.effort,ai.dailyLimit]) !== JSON.stringify([client.ai?.provider ?? null,client.ai?.model ?? null,client.ai?.effort ?? null,client.ai?.dailyLimit ?? null])) body.ai = ai;
     if (client) body.active = active;
     try {
-      await api(client ? '/access/users/' + client.id : '/access/users', { method: client ? 'PATCH' : 'POST', body });
-      setPassword(''); toast(client ? 'Client access updated' : 'Client login created'); onSaved(); onClose();
+      const result = await api(client ? '/access/users/' + client.id : '/access/users', { method: client ? 'PATCH' : 'POST', body });
+      setPassword(''); toast(client ? 'Client access updated' : 'Client login created'); onClose(); onSaved(result);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   };
   return html`<${Modal} title=${client ? 'Edit client access' : 'Create client login'} onClose=${onClose} wide>
     <form class="client-form" onSubmit=${save}><div class="modal-body client-form-body">
-      <div class="row2"><${Field} label="Username"><input data-autofocus name="client-username" autocomplete="off" required minlength="2" maxlength="100" autocapitalize="none" spellcheck="false" value=${username} onInput=${e => setUsername(e.target.value)} /><//>
-        <div><label class="field-label" for="client-password">${client ? 'Reset password (optional)' : 'Password'}</label><div class="password-wrap compact"><input id="client-password" name="client-password" type=${show ? 'text' : 'password'} autocomplete="new-password" minlength="12" maxlength="256" required=${!client} value=${password} onInput=${e => setPassword(e.target.value)} /><button class="password-toggle" type="button" aria-label=${show ? 'Hide password' : 'Show password'} onClick=${() => setShow(!show)}>${show ? 'Hide' : 'Show'}</button></div><span class="field-hint">Use at least 12 characters.</span></div>
-      </div>
-      ${!client && html`<p class="form-hint">Share the sign-in link, username and password with your client. They can change their password after signing in.</p>`}
+      <${Field} label="Username"><input data-autofocus name="client-username" autocomplete="off" required minlength="2" maxlength="100" autocapitalize="none" spellcheck="false" value=${username} onInput=${e => setUsername(e.target.value)} /><//>
+      ${!client && html`<div class="credential-policy"><b>Temporary password</b><p>We’ll generate a password you can share once. The client chooses their own password at first sign-in.</p>
+        <label class="check"><input type="checkbox" checked=${customTemp} onChange=${e => { setCustomTemp(e.target.checked); setPassword(''); }} />Choose a temporary password myself</label>
+        ${customTemp && html`<${Field} label="Temporary password" hint="Use at least 12 characters."><input name="client-password" type="password" autocomplete="off" minlength="12" maxlength="256" required value=${password} onInput=${e => setPassword(e.target.value)} /><//>`}
+      </div>`}
       <h3 class="access-subheading">Business access</h3>
       ${businesses.map(b => html`<${GrantEditor} key=${b.id} business=${b} permissions=${grants[b.id]} onChange=${p => setGrant(b.id, p)} />`)}
       ${!Object.keys(grants).length && html`<p class="form-hint">You can save this login now and assign a business later.</p>`}
+      <${ClientAiFields} client=${client} catalog=${catalog} config=${config} setConfig=${setConfig} />
       ${client && html`<label class="client-active"><input type="checkbox" checked=${active} onChange=${e => setActive(e.target.checked)} /><span><b>Allow sign-in</b><small>Turn off to suspend this login.</small></span></label>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
     </div><div class="modal-foot"><span class="spacer"/><button class="btn" type="button" onClick=${onClose}>Cancel</button><button class="btn primary" type="submit" disabled=${busy}>${busy ? 'Saving…' : client ? 'Save changes' : 'Create client login'}</button></div></form>
   <//>`;
 }
 
-export function ClientAccess({ ctx }) {
+function TemporaryCredentials({ info, link, close }) {
+  const [visible, setVisible] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(`Sign in: ${link}\nUsername: ${info.username}\nTemporary password: ${info.temporaryPassword}`); setCopied(true); }
+    catch { setVisible(true); setError('Select the password below to copy it manually.'); }
+  };
+  return html`<${Modal} title="Temporary sign-in details" onClose=${close}><div class="modal-body">
+    <p>Give these details to <b>${info.username}</b>. They’ll choose their own password before opening their books.</p>
+    <${Field} label="Sign-in link"><input readonly value=${link} onFocus=${e=>e.target.select()}/><//>
+    <${Field} label="Username"><input readonly value=${info.username}/><//>
+    <div><label class="field-label" for="issued-password">Temporary password</label><div class="password-wrap compact">
+      <input id="issued-password" readonly autocomplete="off" type=${visible ? 'text' : 'password'} value=${info.temporaryPassword} onFocus=${e=>e.target.select()}/>
+      <button class="password-toggle" type="button" onClick=${()=>setVisible(!visible)}>${visible ? 'Hide' : 'Show'}</button></div></div>
+    <p class="form-hint">Closing this window hides the temporary password permanently. You can issue another one from the client’s account menu.</p>
+    ${error && html`<p role="status">${error}</p>`}</div>
+    <div class="modal-foot"><button class="btn" onClick=${copy}>${copied ? 'Copied' : 'Copy sign-in details'}</button><span class="spacer"></span><button class="btn primary" onClick=${close}>Done</button></div><//>`;
+}
+
+function loginStatus(client) {
+  if (!client.active) return 'Suspended';
+  if (!client.hasPassword) return 'Password cleared';
+  return client.mustChangePassword ? 'Password setup required' : 'Active';
+}
+
+export function ClientAccess({ ctx, query }) {
   const [users, setUsers] = useState(null);
   const [error, setError] = useState('');
   const [edit, setEdit] = useState(null);
+  const [issued, setIssued] = useState(null);
+  const [history, setHistory] = useState(null);
+  const [search, setSearch] = useState('');
   const [version, setVersion] = useState(0);
+  const [tab, setTab] = useState(query?.get('tab') === 'providers' ? 'providers' : 'users');
+  useEffect(() => { if (query) setTab(query.get('tab') === 'providers' ? 'providers' : 'users'); }, [query?.get('tab')]);
+  const selectTab = name => { setTab(name); if (ctx.bid) go(ctx.bid, 'access', name === 'providers' ? {tab:name} : {}); };
   const reload = () => setVersion(v => v + 1);
   useEffect(() => {
     let live = true; setError('');
@@ -77,21 +119,50 @@ export function ClientAccess({ ctx }) {
     return () => { live = false; };
   }, [version]);
   const clients = (users || []).filter(u => u.role === 'client');
+  const visible = clients.filter(u => u.username.toLowerCase().includes(search.trim().toLowerCase()));
   const businessName = new Map(ctx.businesses.map(b => [b.id, b.name]));
   const link = new URL('/', location.href).href;
   const [copyHelp, setCopyHelp] = useState(false);
   const copyLink = async () => {
-    try { await navigator.clipboard.writeText(link); toast('Sign-in link copied'); }
-    catch { setCopyHelp(true); }
+    try { await navigator.clipboard.writeText(link); toast('Sign-in link copied'); } catch { setCopyHelp(true); }
+  };
+  const afterSave = result => {
+    reload();
+    if (result?.temporaryPassword) setIssued({username:result.username,temporaryPassword:result.temporaryPassword});
+  };
+  const changePassword = async (client, clear) => {
+    if (!(await confirmDialog({
+      title:clear ? `Clear ${client.username}’s password?` : `Issue a temporary password for ${client.username}?`,
+      body:clear ? 'This signs the client out and blocks sign-in until you issue a new temporary password.' : 'The previous password and signed-in sessions will expire. You can copy the new sign-in details on the next screen.',
+      danger:clear,confirmLabel:clear ? 'Clear password' : 'Issue temporary password',
+    }))) return;
+    try {
+      const result = await api('/access/users/' + client.id,{method:'PATCH',body:clear ? {clearPassword:true} : {resetPassword:true}});
+      afterSave(result); if (clear) toast('Password cleared. Sign-in is blocked.');
+    } catch (e) { toast(e.message,'error'); }
   };
   return html`<section class="page access-page">
-    <div class="page-head"><div><h2>Client logins</h2><p class="muted">Choose which books each client can open and which changes they can make.</p></div>
+    <div class="page-head"><div><h2>Client access</h2><p class="muted">Manage client logins, business permissions and AI access.</p></div>
       <div class="page-actions"><button class="btn" onClick=${copyLink}>Copy sign-in link</button><button class="btn primary" onClick=${() => setEdit({})}><${Icon} name="plus" size=${15} />Create client login</button></div>
     </div>
     ${copyHelp && html`<${Field} label="Sign-in link"><input readonly value=${link} onFocus=${e => e.target.select()} /><//>`}
-    ${error ? html`<div role="alert" class="notice">${error} <button class="btn" onClick=${reload}>Try again</button></div>` : !users ? html`<div class="loading">Loading client logins…</div>` : clients.length ? html`<div class="table-wrap"><table class="table access-table"><thead><tr><th>Client username</th><th>Business access</th><th>Status</th><th></th></tr></thead>
-      <tbody>${clients.map(c => html`<tr key=${c.id}><td><b>${c.username}</b></td><td>${c.grants.length ? c.grants.map(g => html`<div key=${g.business_id}>${businessName.get(g.business_id)} <span class="muted small">· ${g.permissions.length ? 'Custom access' : 'View only'}</span></div>`) : 'No businesses assigned'}</td><td><span class=${c.active ? 'badge ok' : 'badge'}>${c.active ? 'Active' : 'Suspended'}</span></td><td><button class="btn sm" aria-label=${'Edit access for ' + c.username} onClick=${() => setEdit(c)}>Edit access</button></td></tr>`)}</tbody>
-    </table></div>` : html`<div class="access-empty"><${Icon} name="users" size=${29} /><h3>No client logins yet</h3><p>Create a login, then select the businesses your client can access.</p></div>`}
-    ${edit && html`<${EditClient} client=${edit.id ? edit : null} businesses=${ctx.businesses} onClose=${() => setEdit(null)} onSaved=${reload} />`}
+    <div class="access-tabs" aria-label="Client access sections"><button aria-pressed=${tab === 'users'} onClick=${()=>selectTab('users')}>Client logins</button><button aria-pressed=${tab === 'providers'} onClick=${()=>selectTab('providers')}>AI providers</button></div>
+    ${tab === 'providers' ? html`<${SharedProviders}/>` : html`
+    ${error ? html`<div role="alert" class="notice">${error} <button class="btn" onClick=${reload}>Try again</button></div>` : !users ? html`<div class="loading">Loading client logins…</div>` : clients.length ? html`
+      <div class="access-list-tools"><div class="search"><${Icon} name="search" size=${14}/><input aria-label="Find a client" placeholder="Find a client" value=${search} onInput=${e=>setSearch(e.target.value)}/></div></div>
+      <div class="table-wrap"><table class="table access-table"><thead><tr><th>Client username</th><th>Business access</th><th>AI allowance</th><th>Sign-in</th><th><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>${visible.map(c => html`<tr key=${c.id}><td><b>${c.username}</b></td><td>${c.grants.length ? c.grants.map(g => html`<div key=${g.business_id}>${businessName.get(g.business_id)} <span class="muted small">· ${g.permissions.length ? 'Custom access' : 'View only'}</span></div>`) : 'No businesses assigned'}</td>
+        <td>${c.ai?.model ? html`<b>${c.ai.model}</b><div class="muted small">${c.ai.usedToday} used today · ${c.ai.dailyLimit === null ? 'Unlimited' : c.ai.remaining + ' left'}</div>` : 'AI off'}</td>
+        <td><span class=${'badge' + (c.active && c.hasPassword && !c.mustChangePassword ? ' ok' : '')}>${loginStatus(c)}</span></td>
+        <td><div class="access-actions"><button class="btn sm" aria-label=${'Edit access for ' + c.username} onClick=${() => setEdit(c)}>Edit access</button>
+          <${Popover} width=${205} align="right" button=${html`<button class="btn sm" aria-label=${'Account actions for ' + c.username}>•••</button>`}>
+            ${close=>html`<div class="menu"><button class="menu-item" onClick=${()=>{close();changePassword(c,false);}}>Issue temporary password</button>
+              ${c.hasPassword && html`<button class="menu-item" onClick=${()=>{close();changePassword(c,true);}}>Clear password</button>`}
+              <button class="menu-item" onClick=${()=>{close();setHistory(c);}}>View AI history</button></div>`}
+          <//></div></td></tr>`)}</tbody></table></div>${!visible.length && html`<p class="muted">No matching clients.</p>`}`
+      : html`<div class="access-empty"><${Icon} name="users" size=${29} /><h3>No client logins yet</h3><p>Create a login, then select the businesses your client can access.</p></div>`}`}
+    ${edit && html`<${EditClient} client=${edit.id ? edit : null} businesses=${ctx.businesses} onClose=${() => setEdit(null)} onSaved=${afterSave} />`}
+    ${issued && html`<${TemporaryCredentials} info=${issued} link=${link} close=${()=>setIssued(null)} />`}
+    ${history && html`<${ChatHistory} client=${history} close=${()=>setHistory(null)} />`}
   </section>`;
 }

@@ -220,6 +220,8 @@ export function Settings({ ctx }) {
       <div class="card-actions"><button class="btn primary" disabled=${!name.trim() || (name === biz.name && type === (biz.entity_type || ''))} onClick=${() => patch({ name, entity_type: type }, 'Business updated')}>Save</button></div>
     </section>
 
+    <section class="card"><h3>Client AI providers</h3><p class="muted">Manage shared provider connections, API keys and available models for client accounts.</p>
+      <div class="card-actions left"><a class="btn" href=${href(bid,'access',{tab:'providers'})}>Manage AI providers</a></div></section>
     <${AssistantSettings} />
 
     <section class="card">

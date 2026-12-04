@@ -4,6 +4,54 @@ function Brand() {
   return html`<div class="auth-brand"><img src="/icon.svg" alt="" width="39" height="39" /><span>Nexgen<span class="brand-light">_accounting</span></span></div>`;
 }
 
+function LoginFrame({ children }) {
+  return html`<main class="login-page">
+    <section class="login-art" aria-label="Nexgen_accounting">
+      <${Brand} />
+      <div class="ledger-art" aria-hidden="true">
+        <div class="ledger-shadow"></div>
+        <div class="ledger-back"></div><div class="ledger-mid"></div>
+        <div class="ledger-cover"><span class="ledger-spine"></span><div class="ledger-panel"><i></i><i></i><i></i></div></div>
+      </div>
+      <div class="art-caption"><span class="caption-rule"></span>MrFinanceBizz</div>
+    </section>
+    <section class="login-pane" aria-labelledby="login-title"><div class="login-inner">
+      ${children}
+    </div></section>
+  </main>`;
+}
+
+function PasswordSetup({ user, onLogin, logout }) {
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async e => {
+    e.preventDefault();
+    if (busy) return;
+    if (password !== confirm) { setError('The passwords must match.'); return; }
+    setBusy(true); setError('');
+    try {
+      const result = await api('/auth/password', {method:'POST',body:{password}});
+      setPassword(''); setConfirm(''); onLogin(result.user);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  return html`<${LoginFrame}>
+    <h1 class="setup-title" id="login-title">Set your password</h1>
+    <p class="login-intro">Choose a password for <b>${user.username}</b> to open your workspace.</p>
+    <form onSubmit=${submit}>
+      <label class="login-field" for="setup-password">New password</label>
+      <input id="setup-password" type="password" required minlength="12" maxlength="256" aria-describedby="password-length" autocomplete="new-password" value=${password} onInput=${e => setPassword(e.target.value)} />
+      <small class="password-length" id="password-length">Use at least 12 characters.</small>
+      <label class="login-field" for="setup-confirm">Confirm new password</label>
+      <input id="setup-confirm" type="password" required minlength="12" maxlength="256" autocomplete="new-password" value=${confirm} onInput=${e => setConfirm(e.target.value)} />
+      ${error && html`<p class="form-error" role="alert">${error}</p>`}
+      <button class="login-submit" type="submit" disabled=${busy}>${busy ? 'Saving…' : 'Set password and continue'}<span aria-hidden="true">→</span></button>
+    </form><button class="setup-signout" onClick=${logout}>Sign out</button>
+  <//>`;
+}
+
 function Login({ onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -22,17 +70,7 @@ function Login({ onLogin }) {
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   };
-  return html`<main class="login-page">
-    <section class="login-art" aria-label="Nexgen_accounting">
-      <${Brand} />
-      <div class="ledger-art" aria-hidden="true">
-        <div class="ledger-shadow"></div>
-        <div class="ledger-back"></div><div class="ledger-mid"></div>
-        <div class="ledger-cover"><span class="ledger-spine"></span><div class="ledger-panel"><i></i><i></i><i></i></div></div>
-      </div>
-      <div class="art-caption"><span class="caption-rule"></span>MrFinanceBizz</div>
-    </section>
-    <section class="login-pane" aria-labelledby="login-title"><div class="login-inner">
+  return html`<${LoginFrame}>
       <h1 id="login-title">Sign in</h1>
       <p class="login-intro">Access your accounting workspace.</p>
       <form onSubmit=${submit}>
@@ -46,8 +84,7 @@ function Login({ onLogin }) {
         <button class="login-submit" type="submit" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}<span aria-hidden="true">→</span></button>
       </form>
       <p class="signin-help">Need access or a password reset? Contact your accountant.</p>
-    </div></section>
-  </main>`;
+  <//>`;
 }
 
 export function PasswordModal({ onClose, onChanged }) {
@@ -123,5 +160,6 @@ export function AuthGate({ workspace: Workspace }) {
   if (error) return html`<div class="welcome"><h1>Unable to open your workspace</h1><p>${error}</p><button class="btn primary" onClick=${sync}>Try again</button></div>`;
   if (user === undefined) return html`<div class="loading full" role="status">Opening workspace…</div>`;
   if (!user) return html`<${Login} onLogin=${login} />`;
+  if (user.mustChangePassword) return html`<${PasswordSetup} key=${user.id} user=${user} onLogin=${login} logout=${logout} />`;
   return html`<${Workspace} key=${user.id + '/' + JSON.stringify(user.grants)} user=${user} logout=${logout} />`;
 }
