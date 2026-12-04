@@ -14,8 +14,8 @@ function LessonPlayer({ lesson }) {
   return html`<div class="lesson-player">
     <video ref=${player} controls=${started || failed} playsinline preload="none" aria-label=${lesson.title} poster=${base+'.jpg'}
       onPlay=${()=>{setStarted(true);setFailed(false);}} onError=${()=>setFailed(true)}>
-      <source src=${base+'.mp4'} type="video/mp4" onError=${()=>setFailed(true)} />
-      <track kind="captions" srclang="en" label="English" src=${base+'.vtt'} />
+      <source src=${base+'.mp4?v='+lesson.videoVersion} type="video/mp4" onError=${()=>setFailed(true)} />
+      <track kind="captions" srclang="en" label="English" src=${base+'.vtt?v='+lesson.captionVersion} />
     </video>
     ${!started && !failed && html`<button type="button" class="lesson-play" aria-label=${'Play '+lesson.title} onClick=${play}><span aria-hidden="true">▶</span>Play lesson</button>`}
     ${failed && html`<p role="status" class="lesson-play-error">Video unavailable. Open “Read the steps” below to follow the lesson.</p>`}

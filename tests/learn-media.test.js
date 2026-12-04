@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { streamLessonVideo } from '../server/learn-media.js';
-import { startServer } from './helpers.js';
+import { lessons } from '../public/learn/catalog.js';
+import { ROOT, startServer } from './helpers.js';
 
 async function fixture(t, content) {
   const dir = await mkdtemp(join(tmpdir(), 'nexgen-lesson-range-'));
@@ -135,4 +137,15 @@ test('public lesson paths serve installed video, poster, and captions with the c
     assert.equal((await render(path)).status, 404, path);
   }
   assert.equal((await render('/api/businesses')).status, 401);
+});
+
+test('catalog versions follow the released video and caption bytes of each lesson', async () => {
+  for (const lesson of lessons) {
+    for (const [extension, version] of [['mp4', lesson.videoVersion], ['vtt', lesson.captionVersion]]) {
+      const file = lesson.id + '.' + extension;
+      const data = await readFile(join(ROOT, 'public', 'learn', file));
+      const digest = createHash('sha256').update(data).digest('hex').slice(0, 16);
+      assert.equal(version, digest, 'Refresh the catalog version for ' + file);
+    }
+  }
 });

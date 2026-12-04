@@ -4,6 +4,8 @@ export const lessons = [
     "title": "Get started",
     "description": "Sign in and find your way around your business workspace.",
     "duration": 41,
+    "videoVersion": "12829b536593c03e",
+    "captionVersion": "e90c22174ea3c5ca",
     "steps": [
       {
         "title": "Sign in to your workspace",
@@ -36,6 +38,8 @@ export const lessons = [
     "title": "Upload a bank statement",
     "description": "Import a statement and check the transactions it added.",
     "duration": 41,
+    "videoVersion": "49c13cbfc16574fe",
+    "captionVersion": "c66da132b5a674c1",
     "steps": [
       {
         "title": "Open Documents",
@@ -68,6 +72,8 @@ export const lessons = [
     "title": "Ask AI about your business",
     "description": "Ask a question about your books and check the answer.",
     "duration": 36,
+    "videoVersion": "217816aea8d69f73",
+    "captionVersion": "2c9fbe845b610192",
     "steps": [
       {
         "title": "Open Client AI",
