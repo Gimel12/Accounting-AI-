@@ -366,7 +366,7 @@ export function authorize(user, route, params) {
     requirePermission(user, bid);
     if (path === '/agents' || path.startsWith('/agents/')) {
       requirePermission(user, bid, 'use_agents');
-      if ((route.method==='GET' && path==='/agents') || (route.method==='POST' && clientAgentActions.has(path))) return;
+      if ((route.method==='GET' && (path==='/agents' || path==='/agents/stream')) || (route.method==='POST' && clientAgentActions.has(path))) return;
       refuse(403, 'Only your accountant can configure agents.');
     }
     if ((path === '/client-ai' && route.method === 'GET') || (path === '/client-ai/messages' && route.method === 'POST')) {

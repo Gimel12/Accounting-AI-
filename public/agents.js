@@ -1,4 +1,4 @@
-import { html, api, Icon, useState, useEffect, useRef, Field, Modal, confirmDialog, toast } from './lib.js';
+import { html, api, href, Icon, useState, useEffect, useLayoutEffect, useMemo, useRef, Field, Modal, confirmDialog, toast } from './lib.js';
 import { Markdown } from './assistant.js';
 import { AgentSettings } from './agent-settings.js';
 import { Routines, isComputer, service, computer, confirmRemote } from './agent-routines.js';
@@ -85,6 +85,87 @@ function CreateAgent({post,onClose,select}) {
   </form><//>`;
 }
 
+// Stream frames are snapshots of the active step, never text to append.
+// The thread poll remains authoritative for reviews and completed turns.
+function useLiveReply(base, thread, data, refresh) {
+  const [snapshot, setSnapshot] = useState(null);
+  const job = data?.job;
+  const key = thread && job ? JSON.stringify([base, thread, data.turns.at(-1)?.id]) : '';
+  useLayoutEffect(() => {
+    setSnapshot(null);
+    if (!key || typeof EventSource === 'undefined') return;
+    let stream, closed = false;
+    try { stream = new EventSource('/api' + base + '/stream?thread=' + encodeURIComponent(thread)); }
+    catch { return; }
+    const close = () => { closed = true; stream.close(); };
+    stream.onmessage = event => {
+      if (closed) return;
+      let frame;
+      try { frame = JSON.parse(event.data); } catch { return; }
+      if (frame?.done === true) {
+        close();
+        // The terminal frame carries no text. Retain the last fragment until
+        // the saved answer replaces it.
+        setSnapshot(last => last?.key === key ? {...last, done:true} : last);
+        refresh(thread);
+      } else if (typeof frame?.text === 'string') {
+        setSnapshot({ key, received:Date.now(), text:frame.text, label:typeof frame.label === 'string' ? frame.label : '' });
+      }
+    };
+    stream.onerror = () => {
+      // Native EventSource reconnects automatically. Use polling during gaps.
+      if (!closed) setSnapshot(null);
+    };
+    return close;
+  }, [key]);
+  // A buffering proxy can leave the connection open without delivering frames.
+  const current = key && snapshot?.key === key;
+  const live = current && (snapshot.done || Date.now() - snapshot.received < 3000 || job.partial == null);
+  return live ? snapshot : { text:job?.partial || '', label:job?.label };
+}
+
+function useApproval(ctx, agent) {
+  const scope = JSON.stringify([ctx.user?.id, ctx.bid, agent]);
+  const key = ctx.user?.id != null && agent ? 'nexgen.approval.' + scope : '';
+  const [choices, setChoices] = useState({});
+  const stored = useMemo(() => {
+    try { if (key && localStorage.getItem(key) === 'ask') return 'ask'; } catch {}
+    return 'auto';
+  }, [key]);
+  const change = value => {
+    setChoices(old => ({...old, [scope]:value}));
+    try { if (key) localStorage.setItem(key, value); } catch {}
+  };
+  return [choices[scope] || stored, change];
+}
+
+function ComposerChoice({ label, value, options, change, disabled }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(), toggle = useRef();
+  const selected = options.find(([id]) => id === value);
+  useEffect(() => {
+    if (!open) return;
+    const outside = e => { if (!box.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [open]);
+  const close = () => { setOpen(false); toggle.current?.focus(); };
+  return html`<div class="ag-choice" ref=${box} onKeyDown=${e => { if (open && e.key === 'Escape') { e.preventDefault(); close(); } }}>
+    <button class="ag-choice-trigger" type="button" title=${label} ref=${toggle} disabled=${disabled} aria-expanded=${open && !disabled}
+      onClick=${() => setOpen(!open)}>${icon(selected?.[1] || 'desktop',15)}${selected?.[2] || 'Computer'}${icon('down',13)}</button>
+    ${open && !disabled && html`<div class="ag-options" role="group" aria-label=${label}>
+      ${options.map(([id,symbol,name,description]) => html`<button key=${id} type="button" aria-label=${name} aria-pressed=${value===id}
+        onClick=${() => { close(); change(id); }}>
+        ${icon(symbol,16)}<span class="grow"><b>${name}</b><small>${description}</small></span>${id === value && icon('check',16)}
+      </button>`)}
+    </div>`}
+  </div>`;
+}
+
 function Review({review,decide,busy}) {
   return html`<section class="ag-review" aria-label="Review action">
     <strong>${icon('shield')} Review before continuing</strong>
@@ -92,13 +173,15 @@ function Review({review,decide,busy}) {
     ${!review.external&&(review.details.address||review.details.query)?html`<p dir="ltr" class="ag-preview">${review.details.address||review.details.query}</p>`:
       !review.external&&review.details.fields?html`<dl class="ag-preview">${review.details.fields.map(f=>html`<dt>${f.field} (${f.id})</dt><dd>${f.value}</dd>`)}</dl>`:
       html`<pre dir="ltr">${JSON.stringify(review.details,null,2).replace(/[\u202a-\u202e\u2066-\u2069]/g,'�')}</pre>`}
-    <p class="small">${review.external?'This can change data in the connected service. Check the destination and every value.':'Approve this step only. Check for private information before sharing.'}</p>
+    <p class="small">${review.external?'This can change data in the connected service. Check the destination and every value.':
+      review.autoEligible?'Check for private information. Auto also allows further searches, public pages and drafts for this task.':'Check for private information before sharing.'}</p>
     <div class="ag-row"><button class="btn" disabled=${busy} onClick=${()=>decide(false)}>Decline</button>
+      ${review.autoEligible && !review.external && html`<button class="btn" disabled=${busy} onClick=${()=>decide(true,true)}>Auto for this task</button>`}
       <button class="btn primary" disabled=${busy} onClick=${()=>decide(true)}>Approve once</button></div>
   </section>`;
 }
 
-function Reply({turn:t,agent,toggle,prepare,showPage,hasPage,computers,client}) {
+function Reply({turn:t,agent,toggle,prepare,showPage,hasPage,computers,client,scheduleTask}) {
   const [expanded,setExpanded]=useState(false);
   const download=()=>{
     const link=document.createElement('a');
@@ -124,6 +207,7 @@ function Reply({turn:t,agent,toggle,prepare,showPage,hasPage,computers,client}) 
         ${hasPage&&html`<button onClick=${showPage}>${icon('desktop',14)} View page</button>`}
         <button onClick=${toggle}>${icon(t.saved?'check':'folder',14)}${t.saved?'Saved':'Save'}</button>
         <button onClick=${download}>${icon('download',14)} Download</button>
+        ${client&&agent.ready&&agent.schedule&&agent.mode==='chat'&&t.mode==='chat'&&t.question.length<=2000&&html`<button onClick=${()=>scheduleTask(t.question)}>${icon('clock',14)} Schedule this</button>`}
         ${isComputer(t.mode) && computers.filter(([id])=>id!==t.mode).map(([id,symbol,label])=>html`
           <button key=${id} onClick=${()=>prepare(id,t.question)} title="Copy the task into the composer for review">${icon(symbol,14)} Try with ${label}</button>`)}
       </div>`}
@@ -140,6 +224,20 @@ export function Agents({ctx}) {
   const [books,setBooks]=useState(true),[connectors,setConnectors]=useState(false),[modal,setModal]=useState('');
   const [schedule,setSchedule]=useState(null);
   const [busy,setBusy]=useState(false);
+  const [approval,setApproval]=useApproval(ctx,chosen);
+  const auto=approval==='auto';
+  const following=useRef(true);
+  const [away,setAway]=useState(false);
+  const trackScroll=()=>{
+    const el=log.current;
+    if(!el)return;
+    following.current=el.scrollHeight-el.scrollTop-el.clientHeight<72;
+    setAway(!following.current);
+  };
+  const latest=()=>{
+    following.current=true;setAway(false);
+    if (log.current) log.current.scrollTop=log.current.scrollHeight;
+  };
   const sequence=useRef(0),input=useRef(),log=useRef(),target=useRef(),sending=useRef(false),retry=useRef();
   const refresh=async(id=thread)=>{
     const seq=++sequence.current;
@@ -158,7 +256,8 @@ export function Agents({ctx}) {
     const timer=setTimeout(()=>refresh(), Math.max(1000,Date.parse(data.resetAt)-Date.now()+250));
     return ()=>clearTimeout(timer);
   },[data?.resetAt,thread]);
-  const active=data?.threads.some(t=>t.active) || data?.grokSetup?.status==='testing' || data?.hermesSetup?.status==='testing' || data?.routines?.some(r=>r.running);
+  const live=useLiveReply(base,thread,data,refresh);
+  const active=!!data?.job || data?.threads.some(t=>t.active) || data?.grokSetup?.status==='testing' || data?.hermesSetup?.status==='testing' || data?.routines?.some(r=>r.running);
   useEffect(()=>{
     if(!active && !data?.browser && !data?.routines?.some(r=>r.enabled)) return;
     const interval=data.job&&!data.job.review?1100:active?4000:30000;
@@ -170,12 +269,12 @@ export function Agents({ctx}) {
     timer=setTimeout(poll,interval);
     return ()=>{stopped=true;clearTimeout(timer);};
   },[data,thread]);
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     if (!log.current) return;
     const node=target.current&&document.getElementById('ag-turn-'+target.current);
-    if(node){node.scrollIntoView({block:'nearest'});target.current=null;}
-    else log.current.scrollTop=log.current.scrollHeight;
-  },[data?.turns.at(-1)?.id,data?.turns.at(-1)?.answer,data?.job?.review?.id,data?.job?.label,thread]);
+    if(node){node.scrollIntoView({block:'nearest'});target.current=null;trackScroll();}
+    else if (following.current) log.current.scrollTop=log.current.scrollHeight;
+  },[data?.turns.at(-1)?.id,data?.turns.at(-1)?.answer,data?.turns.at(-1)?.error,data?.job?.review?.id,live.text,live.label,thread]);
   const post=async(path,body)=>{
     const result=await api(base+path,{method:'POST',body});
     if (path!=='/threads/remove') await refresh();
@@ -191,7 +290,7 @@ export function Agents({ctx}) {
     if (busy) return;
     setPanel('');setChosen(id);setMode('chat');setDraft('');setConnectors(false);setBooks(client||id==='books');setSchedule(null);
     if (client) setTab('activity');
-    target.current=turn;retry.current=null;
+    target.current=turn;retry.current=null;following.current=true;setAway(false);
     if(chat!==thread){setThread(chat);setData(d=>({...d,turns:[],job:null,browser:null,snapshot:null}));}
     else if(turn)document.getElementById('ag-turn-'+turn)?.scrollIntoView();
   };
@@ -201,24 +300,37 @@ export function Agents({ctx}) {
   const unavailable=client&&!agent.ready;
   const mode=client?agent.mode:tool;
   const shareBooks=client?!!(agent.books&&books):books;
-  const scheduleTask=()=>{
+  const scheduleTask=(message=draft.trim())=>{
     if (unavailable || !agent.schedule || busy) return;
     setTab('activity');
     if (window.matchMedia('(max-width:1220px)').matches) setPanel('right');
-    setSchedule({message:draft.trim(),books:shareBooks,mode:agent.mode,revision:agent.revision});
+    setSchedule({message,books:shareBooks,mode:agent.mode,revision:agent.revision});
   };
   const job=data.job,model=data.selection,review=job?.review;
-  const remote=isComputer(mode), recipient=computer(data,mode);
+  const remote=isComputer(mode), recipient=client&&remote?data[mode]:computer(data,mode);
   const services=[['grok','agents','Grok Bot'],['hermes','zap','Hermes']];
   const computers=client?[]:services.filter(([id])=>computer(data,id));
   const available=services.filter(([id])=>data[id+'Allowed'] && !computer(data,id));
   const testing=data.grokAllowed && data.grokSetup?.status==='testing' && !data.grok;
   const setup=testing?'grok':available[0]?.[0];
-  const modes=[['chat','sparkle','Chat'],['search','globe','Search'],['page','desktop','Browser'],...computers];
+  const modes=[
+    ['chat','sparkle','Chat','Let the agent choose tools as needed.'],
+    ['search','globe','Search','Search the web with a specific query.'],
+    ['page','desktop','Browser','Open a public web address.'],
+    ...computers.map(([id,symbol,label])=>[id,symbol,label,'Send a task to '+data[id].name+'.'])
+  ];
+  const approvals=remote ? [
+    ['auto','zap','Auto','Send your task to the selected computer when you press Send. Approvals stay on the computer.'],
+    ['ask','shield','Ask first','Preview each task and confirm before sharing it with the computer.']
+  ] : [
+    ['auto','zap','Auto',(!client || agent.web ? 'Search the web, read public pages and draft forms. ' : '')+
+      (!client || agent.books ? 'Read permitted books when enabled. ' : '')+'No automatic submissions, outgoing messages or connector changes.'],
+    ['ask','shield','Ask first','Review proposed web steps and drafts before they run. Book access follows your settings.']
+  ];
   const remoteJob=isComputer(job?.mode);
   const stopLabel=job?.mode==='grok'?(client?'Stop waiting':'Stop waiting for Grok Bot'):
     job?.mode==='hermes'?(client?'Request stop':'Request stop in Hermes'):'Stop';
-  const progress=client&&remoteJob?'Waiting for '+agent.name:job?.label;
+  const progress=client&&remoteJob?'Waiting for '+agent.name:live.label || job?.label || 'Working…';
   const stop=()=>action(async()=>{
     if (remoteJob) {
       const grok=job.mode==='grok';
@@ -238,19 +350,30 @@ export function Agents({ctx}) {
     if(client&&kind==='chat'&&data.remaining===0)return;
     if(!client&&kind==='chat'&&!model){setModal('model');return;}
     action(async()=>{
-      // The external bot gets one explicitly reviewed task, with no chat history,
-      // book access, model configuration or connector permissions attached.
-      const task={message:draft.trim(),agent:agent.id,thread,mode:kind};
+      // Remote tasks never attach this chat’s transcript, books or connectors.
+      const task={message:draft.trim(),agent:agent.id,thread,mode:kind,approval};
       let body;
       if(client){
-        if(remote&&!await confirmRemote(data,mode,task.message,'Send this task?','Send task',false,agent))return;
+        if(remote&&!auto&&!await confirmRemote(data,mode,task.message,'Send this task?','Send task',false,agent))return;
         body={...task,revision:agent.revision,books:shareBooks};
       } else if(isComputer(kind)){
         const bot=computer(data,kind);
         if(!bot) throw new Error('Reconnect '+service(kind)+' in Agent settings.');
-        if(!await confirmRemote(data,kind,task.message,'Send to '+(kind==='grok'?'Grok Bot':'Hermes')+'?','Send task'))return;
+        if(!auto&&!await confirmRemote(data,kind,task.message,'Send to '+(kind==='grok'?'Grok Bot':'Hermes')+'?','Send task'))return;
         body={...task,[kind+'Id']:bot.id,books:false};
       } else {
+        if(!auto && (kind==='page'||kind==='search')) {
+          const page=kind==='page';
+          const approved=await confirmDialog({
+            title:page?'Open this public page?':'Search the web?',
+            body:html`<span class="ag-remote-review">
+              <span>${!page?'Exa will receive this query.':data.cloud?'Browserbase will open this address.':'The public page reader will open this address.'} Leave out private information.</span>
+              <span class="ag-remote-task" dir="ltr" data-autofocus tabindex="0">${task.message}</span>
+            </span>`,
+            confirmLabel:'Approve once',cancelLabel:'Decline'
+          });
+          if(!approved)return;
+        }
         body={...task,books,connectors,cloud:data.cloud,provider:model?.provider,model:model?.model};
       }
       const key=JSON.stringify(body);
@@ -328,29 +451,35 @@ export function Agents({ctx}) {
         ${!client&&html`<button class="ag-mini" onClick=${()=>setModal('model')} title="Settings" aria-label="Settings">${icon('gear',18)}</button>`}
         <button class="ag-mini ag-right-toggle" aria-label=${client?'Activity and library':'Activity and browser'} onClick=${()=>setPanel('right')}>${icon(client?'list':'desktop',18)}</button>
       </header>
-      <div class="ag-log" ref=${log} aria-label="Conversation">
+      <div class="ag-log" ref=${log} onScroll=${trackScroll} aria-label="Conversation">
         ${!data.turns.length?html`<div class="ag-intro">
           <div class="ag-emblem">${mark(agent,true)}${icon('sparkle',24)}</div>
           <h2>${unavailable?(chosen?'This agent is unavailable':'No agents assigned yet'):!client && remote && recipient?'What should '+recipient.name+' work on?':agent.heading}</h2>
           <p>${unavailable?contact:client?agent.about||'Choose a suggestion or ask your own question.':
-            remote?'Review your task before sending it. Each task starts without this chat’s history.':agent.instructions||'Try a suggestion or start with your own question.'}</p>
+            remote?'Each task starts without this chat’s history.':agent.instructions||'Try a suggestion or start with your own question.'}</p>
           ${unavailable&&html`<button class="ag-link" onClick=${()=>refresh()}>${icon('refresh',15)}Refresh agents</button>`}
           ${!unavailable&&html`<div class="ag-ideas">${suggestions.map(([symbol,label,kind='chat',value=label])=>html`<button onClick=${()=>prepare(client?mode:kind,value)}>
             ${icon(symbol,18)}<span>${label}</span>${icon('right',14)}</button>`)}</div>`}
+          <a class="ag-link ag-lesson" href=${href(ctx.bid,'learn',{lesson:'agents'})}>${icon('learn',15)}Watch the Agents guide · 55 sec</a>
           ${!client&&agent.instructions&&html`<button class="ag-link" onClick=${removeProfile}>Remove agent</button>`}
         </div>`:html`<div class="ag-messages">
-          ${data.turns.map(t=>html`<${Reply} key=${t.id} turn=${t} agent=${agent} client=${client} computers=${computers} prepare=${prepare} showPage=${showPage}
+          ${data.turns.map(t=>html`<${Reply} key=${t.id} turn=${t} agent=${agent} client=${client} computers=${computers} scheduleTask=${scheduleTask} prepare=${prepare} showPage=${showPage}
             hasPage=${!client&&data.browser&&t.sources.some(s=>s.url===data.browser.url)} toggle=${()=>action(()=>post('/save',{thread,turn:t.id,saved:!t.saved}))}/>`)}
-          ${review?html`<${Review} review=${review} busy=${busy} decide=${allow=>action(()=>post('/decision',{thread,id:review.id,allow}))}/>`:
+          ${job && !review && live.text && html`<div class="ag-reply ag-live" aria-label="Reply in progress">
+            <div class="ag-row ag-by">${mark(agent)}<b>${agent.name}</b></div>
+            <div class="ag-plain" dir="auto">${live.text}</div>
+          </div>`}
+          ${review?html`<${Review} review=${review} busy=${busy} decide=${(allow,onceAuto)=>action(()=>post('/decision',{thread,id:review.id,allow,...(onceAuto?{auto:true}:{})}))}/>`:
             job&&html`<div class="ag-row ag-working" role="status"><i/><span>${progress}
               ${remoteJob&&html`<small class="ag-remote-wait">${client?'Contact your accountant if this task needs approval.':job.mode==='grok'?'Approve actions in Grok. Stopping here won’t cancel the task in Grok.':
                 'Review actions in Hermes. If you request a stop, check Hermes to confirm.'}</small>`}</span></div>`}
         </div>`}
       </div>
       <div class="ag-bottom">
+        ${away && data.turns.length>0 && html`<button class="ag-latest" type="button" onClick=${latest}>${icon('down',15)}${review?'Review action':'Latest message'}</button>`}
         ${error&&html`<p role="alert" class="form-error">${error} <button class="btn sm" onClick=${()=>refresh()}>Retry</button></p>`}
         ${noModel && computers.length>0 && html`<button class="ag-setup" onClick=${()=>prepare(computers[0][0],draft)}>
-          ${icon('desktop',18)}<span><b>Use ${computers[0][2]}</b><small>Choose a computer below to review and send a task.</small></span>${icon('right',16)}</button>`}
+          ${icon('desktop',18)}<span><b>Use ${computers[0][2]}</b><small>Use the Chat menu to choose a computer.</small></span>${icon('right',16)}</button>`}
         ${noModel && !computers.length && html`<button class="ag-setup" onClick=${()=>setModal('model')}>
           ${icon('sparkle',18)}<span><b>Connect OpenAI or Claude</b>
           <small>Book summaries, web search and the browser work now.</small></span>${icon('right',16)}</button>`}
@@ -359,24 +488,26 @@ export function Agents({ctx}) {
           <textarea disabled=${busy||unavailable} aria-label="Message" placeholder=${prompt} rows="2" value=${draft} ref=${input} maxlength=${mode==='search'?500:mode==='page'?4096:8000}
             onInput=${e=>setDraft(e.target.value)}
             onKeyDown=${e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}}}></textarea>
-          <div class=${'ag-row ag-compose-bar'+(computers.length?' has-computers':'')}>
-            ${client&&agent.schedule&&!unavailable&&html`<button type="button" class="ag-schedule" disabled=${busy} onClick=${scheduleTask}>
-              ${icon('clock',16)}Schedule a task</button>`}
-            ${client&&agent.books&&html`<button type="button" class="ag-share" role="switch" aria-checked=${shareBooks} disabled=${busy||!!job}
-              onClick=${()=>setBooks(!books)}>${icon(shareBooks?'check':'book',14)}Read my books</button>`}
-            ${!client&&modes.map(([id,symbol,label])=>html`<button key=${id} type="button" disabled=${busy} aria-pressed=${mode===id} onClick=${()=>setTool(id)}>
-              ${icon(symbol,15)}${label}</button>`)}
+          <div class="ag-row ag-compose-bar">
+            ${!client&&html`<${ComposerChoice} label="Chat tools" value=${mode} options=${modes} change=${setTool} disabled=${busy||!!job}/>`}
+            <${ComposerChoice} label="Approvals" value=${approval} options=${approvals} change=${setApproval} disabled=${busy||!!job}/>
+            ${client&&(agent.schedule || agent.books)&&html`<div class="ag-client-actions">
+              ${agent.schedule&&!unavailable&&html`<button type="button" class="ag-schedule" disabled=${busy} onClick=${()=>scheduleTask()}>
+                ${icon('clock',16)}Schedule a task</button>`}
+              ${agent.books&&html`<button type="button" class="ag-share" role="switch" aria-checked=${shareBooks} disabled=${busy||!!job}
+                onClick=${()=>setBooks(!books)}>${icon(shareBooks?'check':'book',14)}Read my books</button>`}
+            </div>`}
             <span class="spacer"/>
             ${job?html`<button type="button" class="ag-send" aria-label=${stopLabel} disabled=${busy} onClick=${stop}>${icon('stop',20)}</button>`:
-              html`<button type="submit" class="ag-send" aria-label=${client?(remote?'Review task':'Send message'):noModel?'Connect a provider':mode==='page'?'Open page':mode==='search'?'Run search':remote?'Review '+(mode==='grok'?'Grok Bot':'Hermes')+' task':'Send message'}
+              html`<button type="submit" class="ag-send" aria-label=${client?(remote?(auto?'Send task':'Review task'):'Send message'):noModel?'Connect a provider':mode==='page'?'Open page':mode==='search'?'Run search':remote?(auto?'Send task to ':'Review task for ')+(mode==='grok'?'Grok Bot':'Hermes'):'Send message'}
                 disabled=${busy||!draft.trim()||(mode==='chat'&&data.remaining===0)||(!client&&remote&&!recipient)}>${icon('send',21)}</button>`}
           </div>
         </form>`}
-        ${!unavailable&&html`<div class="ag-disclosure">${client?html`<span>${remote?'Your task and agent instructions go to a separate computer. Chat history stays here.':
-          (shareBooks?'AI receives recent chat and requested book data. ':'AI receives recent chat. ')+(agent.web?'You approve web lookups. ':'')+(data.remaining!=null?data.remaining+' left today. ':'')}
+        ${!unavailable&&html`<div class="ag-disclosure">${client?html`<span>${remote?html`<span>${auto?'Your task and agent instructions go to':'Confirm before sharing your task and agent instructions with'} <bdi>${recipient?.name||agent.name}</bdi>. Chat history stays here. </span>`:
+          (shareBooks?'AI receives recent chat and requested book data. ':'AI receives recent chat. ')+(agent.web?(auto?'Auto can research public pages and draft forms. ':'You review web steps first. '):'')+(data.remaining!=null?data.remaining+' left today. ':'')}
           Leave out passwords and tax IDs.</span>`:mode==='page'?(data.cloud?'Opens in Browserbase. Use public addresses only.':'Reads a public page. Drafts stay here until you close the page.'):
           mode==='search'?'Only this query goes to Exa Search. Leave out personal information.':
-          remote?(recipient?html`<span>Only this task goes to <bdi>${recipient.name}</bdi>. Keep private details out. Review actions in ${service(mode)}.</span>`:
+          remote?(recipient?html`<span>${auto?'Only this task goes to':'Confirm before sending this task to'} <bdi>${recipient.name}</bdi>. Leave out private details. Review actions in ${service(mode)}.</span>`:
             'This computer is unavailable. Choose another tool or reconnect in Agent settings.'):
           html`${model&&html`<button onClick=${()=>setModal('model')}>${providerNames[model.provider]} · ${model.model} ${icon('down',11)}</button>`}
             ${model&&html`<span>${books?'Recent chat and requested book data go to the model.':'Recent chat goes to the model.'} </span>`}
@@ -420,7 +551,7 @@ export function Agents({ctx}) {
         ${data.connections.length>0&&html`<button class="ag-switch" role="switch" disabled=${!!job||busy||remote} aria-checked=${!remote&&connectors} onClick=${()=>setConnectors(!connectors)}>
           ${icon('plug')}<span class="grow">Use connectors (${data.connections.length})</span><i/></button>`}
         <button class="ag-switch" onClick=${()=>setModal('connections')}>${icon(data.connections.length?'gear':'plus')}<span class="grow">${data.connections.length?'Manage connectors':'Add connector'}</span>${icon('right',14)}</button>
-        <p class="ag-note">${remote?'This computer uses its own connections. Review permissions and approvals in '+service(mode)+'.':(books?'The model can read reports and transactions. ':'')+'You approve each external action the agent proposes.'}</p>
+        <p class="ag-note">${remote?'This computer uses its own connections. Review permissions and approvals in '+service(mode)+'.':(books?'The model can read reports and transactions. ':'')+(auto?'Auto can search, read public pages and draft forms. Connector actions still require approval.':'Review web actions, drafts and connector calls before they run.')}</p>
         `}
         <div class="ag-section">This conversation</div>
         ${job&&html`<p class="ag-event">${icon('clock',14)} ${progress}</p>`}

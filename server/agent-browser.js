@@ -1,4 +1,4 @@
-// Called only after approval of the exact page or field values. The agent has
+// The caller checks each action against the current task policy. The agent has
 // no click, submit, arbitrary JavaScript, file, cookie or takeover primitive.
 import { randomUUID } from 'node:crypto';
 import { Worker, workerData, parentPort } from 'node:worker_threads';
@@ -135,7 +135,7 @@ async function readPage(url, signal) {
   });
   if (status >= 300 && status < 400 && headers.location) {
     const next = publicUrl(new URL(headers.location,url));
-    return {title:'Redirect',text:'This address redirects to the link below. Ask to open the destination separately.',
+    return {title:'Redirect',text:'This address redirects to the link below. Open that public destination next if relevant.',
       fields:[], links:[{label:next.hostname, url:next.href}]};
   }
   check(status === 200, 'The website did not return a readable page. Try opening the link yourself.', 502);

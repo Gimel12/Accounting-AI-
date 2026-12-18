@@ -100,5 +100,47 @@ export const lessons = [
         "narration": "To check the amounts behind those totals, open Transactions and look at each November entry."
       }
     ]
+  },
+  {
+    "id": "agents",
+    "title": "Use Agents and schedule a task",
+    "description": "Ask which transactions need review, schedule a weekly check and find each report.",
+    "duration": 55,
+    "videoVersion": "34800e217f5f252f",
+    "captionVersion": "6824d45edf5ae2c7",
+    "steps": [
+      {
+        "title": "Choose Bookkeeper",
+        "narration": "Open Agents from the sidebar, then choose Bookkeeper. Your accountant decides which agents you can use."
+      },
+      {
+        "title": "Ask about your books",
+        "narration": "Check that Read my books is on. Then ask, which transactions need my review? Select the arrow to send."
+      },
+      {
+        "title": "Turn a question into a regular check",
+        "narration": "Here, two expenses need a closer look. To get this list every Monday, select Schedule a task."
+      },
+      {
+        "title": "Describe your weekly report",
+        "narration": "Name it Weekly review. Tell the agent to list each transaction waiting for review, with its date and amount."
+      },
+      {
+        "title": "Set the day and time",
+        "narration": "Allow the agent to read your books on each run. Choose Weekly, check the day, time and time zone, then select Save schedule."
+      },
+      {
+        "title": "Try the schedule now",
+        "narration": "Under Activity, check when the next report is due. Choose Run now to try it before Monday."
+      },
+      {
+        "title": "Find your report",
+        "narration": "Select Latest result to see the report. You can also find it in Conversations under Weekly review."
+      },
+      {
+        "title": "Pause future reports",
+        "narration": "To pause the schedule, turn off the switch beside Weekly review. Your previous reports stay in Conversations."
+      }
+    ]
   }
 ];

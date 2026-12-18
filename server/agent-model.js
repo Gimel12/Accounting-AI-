@@ -163,14 +163,15 @@ async function messagesStep(options) {
 }
 
 export async function agentStep({ provider, model, effort, system, messages, tools = [], web = false,
-  signal, request, details = {}, local = {} }) {
+  signal, request, onDelta, details = {}, local = {} }) {
   if (!['local', 'anthropic', 'openai', 'xai'].includes(provider)) fail('Choose a supported agent model.', 400);
   if (provider === 'local' && web) fail('This model does not provide hosted web search.', 400);
   if (!Array.isArray(messages) || !messages.length) fail('Provide a conversation for the agent.', 400);
   const send = async (path, payload) => {
     signal?.throwIfAborted();
     // The provider service owns key access, timeouts and HTTP error sanitization.
-    const result = await request(path, payload, signal);
+    if (onDelta) payload.stream = true;
+    const result = await request(path, payload, signal, onDelta);
     signal?.throwIfAborted();
     return result;
   };

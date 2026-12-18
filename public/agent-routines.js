@@ -88,7 +88,7 @@ function current(agent,item) {
 function Schedule({ agent,data,item,busy,error,save,remove,close,goThread,client }) {
   const [form,setForm] = useState(()=>({...defaults(agent),...item,weekday:item.weekday??1,monthday:item.monthday??1}));
   const update = patch=>setForm(v=>({...v,...patch}));
-  const changeMode = mode=>update({mode,message:'',books:false,
+  const changeMode = mode=>update({mode,message:'',books:false,research:false,
     name:form.name===tasks[form.mode].label ? tasks[mode].label : form.name});
   const task = client?{field:'What should your agent do?',placeholder:agent.ideas[0][1]}:tasks[form.mode];
   const ready = client?current(agent,item):available(form.mode,data);
@@ -107,6 +107,7 @@ function Schedule({ agent,data,item,busy,error,save,remove,close,goThread,client
       ...(item.id && {id:item.id}),
       name:form.name.trim(),agent:agent.id,mode:form.mode,
       message:task.field ? form.message.trim() : '',books:form.mode==='chat' && !!form.books,
+      ...(form.mode==='chat' && form.research && (!client || agent.web) && {research:true}),
       frequency:form.frequency,time:form.time,timezone:form.timezone,enabled:!!form.enabled,
       ...(weekly && {weekday:form.weekday}),...(monthly && {monthday:form.monthday}),
     });
@@ -121,7 +122,7 @@ function Schedule({ agent,data,item,busy,error,save,remove,close,goThread,client
         ${client?html`
           <div class="agr-info"><${Icon} name="info"/><p>${!ready?'The agent or its permissions changed. Create a new schedule with an available agent to run this task again.':
             customTask?'Each run sends your task and agent instructions to a separate computer. Chat history and books stay here. Leave out private details.':
-            'AI receives this task and any book data you allow. Scheduled tasks run without chat history or web access. Results appear in your chats.'}</p></div>
+            'Each run starts with your task and the access you choose below. Results appear in your chats.'}</p></div>
         `:html`
         <${Field} label="Task"><select data-autofocus disabled=${busy} value=${form.mode} onChange=${e=>changeMode(e.currentTarget.value)}>
           ${Object.entries(tasks).map(([id,t])=> (!isComputer(id) || computer(data,id) || form.mode===id) && html`
@@ -146,6 +147,9 @@ function Schedule({ agent,data,item,busy,error,save,remove,close,goThread,client
         ${tooLong&&html`<p class="form-error">Shorten the task to 2,000 characters or fewer.</p>`}
         ${form.mode==='chat' && (!client || agent.books) && html`<label class="agr-check"><input type="checkbox" checked=${!!form.books}
           disabled=${busy} onChange=${e=>update({books:e.currentTarget.checked})}/>${client?'Read my books on each run':'Allow the model to read these books'}</label>`}
+        ${form.mode==='chat' && (!client || agent.web) && html`<label class="agr-check"><input type="checkbox" checked=${!!form.research}
+          disabled=${busy} onChange=${e=>update({research:e.currentTarget.checked})}/>Search public websites on each run</label>
+          ${form.research && html`<p class="ag-note">Public queries and links can go to a search service. Leave private details out of this task.</p>`}`}
         <div class="agr-grid">
           <${Field} label="Repeat"><select disabled=${busy} value=${form.frequency} onChange=${e=>update({frequency:e.currentTarget.value})}>
             ${Object.entries(frequencies).map(([id,name])=>html`<option key=${id} value=${id}>${name}</option>`)}

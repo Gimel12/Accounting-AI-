@@ -7,7 +7,7 @@ import { publicUrl } from './agent-network.js';
 // options, cookies, tool grants, or webhook credentials as part of a routine.
 export function registerRoutines({db,post,workspace,requireBot,startTask,managed}) {
   const scope=(c,w)=>({uid:w.uid,tenant:w.tenant,bid:c.bid});
-  const summary=({settings,...routine})=>({...routine,mode:settings.mode,revision:settings.revision});
+  const summary=({settings,...routine})=>({...routine,mode:settings.mode,revision:settings.revision,research:settings.research===true});
   function validate(c,w,settings) {
     if (settings.mode==='chat') {
       const current=w.selection();
@@ -44,6 +44,10 @@ export function registerRoutines({db,post,workspace,requireBot,startTask,managed
   }});
   post('/routines/save',(c,b,w)=>{
     const settings={mode:b.mode};
+    if (b.research===true) {
+      if (b.mode!=='chat') fail('Choose an agent report to add public research.');
+      settings.research=true;
+    }
     if (w.client) {
       settings.revision=managed.authorize(c,w,b,true).revision;
     } else {

@@ -37,7 +37,7 @@ export async function ollamaChat(config,payload,send) {
     })};
   });
   const result=await send({
-    model:payload.model,messages,stream:false,think:false,
+    model:payload.model,messages,stream:payload.stream===true,think:false,
     options:{num_ctx:config.context,num_predict:config.maxTokens,temperature:config.temperature},
     ...(payload.tools?.length ? {tools:payload.tools} : {}),
   });

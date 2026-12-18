@@ -15,7 +15,7 @@ function ClientModel({ data: { selection, remaining } }) {
       <div class="ags-quota">${remaining == null ? 'Unlimited messages' : remaining + (remaining === 1 ? ' message left today' : ' messages left today')}</div></div>`
       : html`<p>No model has been assigned to your login yet.</p>`}
     <p>Your accountant manages the model and daily allowance for your login.</p>
-    ${['local','ollama'].includes(selection?.provider) && html`<p>Your local server processes messages. Approved web searches go to Exa.</p>`}
+    ${['local','ollama'].includes(selection?.provider) && html`<p>Your local server processes messages. Public web queries go to Exa, including in Auto.</p>`}
   </div>`;
 }
 
@@ -72,7 +72,7 @@ function AccountantModel({ ctx, data, save, busy, refresh, close, clear }) {
     </div>` : html`<p>After you save a key, choose a model here.</p>`}
     ${selected && html`<div class="ags-row">
       <p class="grow">${!ready(selected) ? 'Connect this provider or refresh its models under Shared API keys.' :
-        ['local','ollama'].includes(selected.id) ? 'Your local server processes messages. Approved web searches go to Exa.' : 'This provider receives your messages and tool results. Usage charges may apply.'}</p>
+        ['local','ollama'].includes(selected.id) ? 'Your local server processes messages. Public web queries go to Exa, including in Auto.' : 'This provider receives your messages and tool results. Usage charges may apply.'}</p>
       <button type="submit" class="btn primary" disabled=${busy || !model || current}>
         ${current && html`<${Icon} name="check" size=${15}/>`}${current ? 'In use' : busy ? 'Saving…' : 'Save model'}
       </button>
@@ -154,7 +154,7 @@ function Browser({ data, save, busy, clear }) {
       <div><b>Built-in reader</b><p>Read public pages and draft form answers in chat. No browser key needed.</p></div>
     </div>
     <div><div class="ags-row"><h3>Browserbase</h3><span class="ags-state">${data.cloud ? 'Key saved' : 'Optional'}</span></div>
-      <p>Open pages in an isolated cloud browser. Approve fields to fill, then take control to review and submit. This setting applies to your login for this business.</p>
+      <p>Use an isolated cloud browser for this login and business. Auto can fill drafts. Choose Ask first to review each draft before filling. Take control to check and submit the form yourself.</p>
     </div>
     <div class="ags-note"><${Icon} name="shield" size=${17}/><p>Browserbase receives page data and form entries. Usage charges may apply. Complete sensitive forms on your own device.</p></div>
     ${data.cloud && !editing ? html`<div class="ags-actions">

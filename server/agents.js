@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { autoEligible, asksToResearch } from './agent-auto.js';
+import { attachLiveReply, serveAgentStream } from './agent-live.js';
 import { getClientChatStore, reserveClientAi, releaseClientAi, finishClientAi, clientAiStatus, hasPermission, requirePermission, requireClientAccount, PUBLIC_ORIGIN } from './auth.js';
-import { agentConnection, runAgentStep, validateAgentModel } from './ai-providers.js';
+import { agentConnection, checkLocalHosts, runAgentStep, validateAgentModel } from './ai-providers.js';
 import * as browser from './agent-browser.js';
 import { createHermes } from './agent-hermes.js';
 import { createGrokBridge } from './agent-grok.js';
@@ -116,17 +118,28 @@ async function respond(options, messages, profile, question, mode) {
   }
   const {catalog,run} = agentTools(options);
   messages.push({role:'user',content:userTask(profile,scope,question)});
-  const system = instructions(profile,today())+(options.scheduled ?
-    '\nThis is a scheduled report. Only use available read tools. No web, browser or connector calls. State what needs checking if you cannot verify it.' : '');
-  let calls = 0;
+  let system = instructions(profile,today(),job.auto);
+  if (options.scheduled) system += options.research
+    ? '\nScheduled report. Research public information first. Read only. No forms or connectors.'
+    : '\nScheduled report. Use available book tools only. State what needs checking if you cannot verify it.';
+  let calls = 0, retried = false;
   for (let i=0;i<9;i++) {
     recheck();
     job.label = i ? 'Reviewing results' : 'Working on your request';
-    const step = await runAgentStep({...selection, userId, system, messages, signal, tools:catalog});
+    job.reset();
+    const step = await runAgentStep({...selection, userId, system, messages, signal, tools:catalog,onDelta:job.onDelta});
     recheck();
+    if (!step.calls.length && !step.paused) {
+      if (!calls && !retried && catalog.some(t=>t.name==='search_web') && asksToResearch(step.text)) {
+        retried=true;
+        system+='\nDo the requested public research now by calling the appropriate tool. The interface handles permissions.';
+        continue;
+      }
+      return step.text;
+    }
+    job.reset();
     messages = step.messages;
     if (step.paused) continue;
-    if (!step.calls.length) return step.text;
     for (const call of step.calls) {
       if (++calls>12) fail('This request needs more steps. Review the activity before continuing.',409);
       const content = await run(call);
@@ -144,7 +157,7 @@ function rateLimit(owner) {
   if (++requests.get(owner).n>20) fail('Please wait a minute before starting more tasks.',429);
 }
 
-export function registerAgents({on, onB, today, readBooks}) {
+export function registerAgents({on, onB, today, readBooks, STREAMED, SECURITY}) {
   const db = getClientChatStore();
   db.exec(setup);
   const hermes=createHermes({db});
@@ -200,14 +213,34 @@ export function registerAgents({on, onB, today, readBooks}) {
     return {...bridge.view(w,enabled && hasPermission(c.user,c.bid,'use_grok')),
       hermesAllowed:enabled && hasPermission(c.user,c.bid,'use_hermes'),hermes:hermes.get(w)};
   }
-  onB('GET','/agents',c=>{
+  onB('GET','/agents/stream',c=>{
+    const {id}=workspace(c).find(c.q.get('thread'));
+    serveAgentStream(c,()=>jobs.get(id),SECURITY);
+    return STREAMED;
+  },{quiet:true});
+  onB('GET','/agents',async c=>{
     const w=workspace(c);
+    if (w.client && !c.q.get('thread')) {
+      await checkLocalHosts();
+      c.authorizeBusiness();
+    }
     const {args,uid,client,profiles,connections,connection,scope,find,selection} = w;
     const threads = db.prepare('SELECT id,title,agent,updated FROM agent_threads WHERE user_id=? AND tenant=? ORDER BY updated DESC').all(...args)
       .map(t=>({...t,active:jobs.has(t.id),review:!!jobs.get(t.id)?.pending}));
     const id = c.q.get('thread');
     if (id) find(id);
     const job = jobs.get(id);
+    let status=null;
+    if (job) {
+      try {
+        const {label,text}=job.snapshot();
+        status={mode:job.mode,label,partial:text,review:job.pending?.prompt??null};
+      } catch {
+        // Never reveal a partial reply or pending arguments after a revocation.
+        status={mode:job.mode,label:'Finishing',partial:'',review:null};
+        job.controller.abort();
+      }
+    }
     const turns = id ? db.prepare('SELECT id,question,answer,mode,model,error,sources,events,saved,created FROM agent_turns WHERE thread=? ORDER BY id').all(id).map(decode) : [];
     const library = db.prepare('SELECT m.id,m.thread,m.question,m.created FROM agent_turns m JOIN agent_threads t ON t.id=m.thread WHERE t.user_id=? AND t.tenant=? AND m.saved=1 ORDER BY m.id DESC LIMIT 100').all(...args);
     if (client) {
@@ -218,12 +251,12 @@ export function registerAgents({on, onB, today, readBooks}) {
         threads:threads.map(t=>({...t,agentName:names.get(t.agent) || 'Archived agent'})),
         turns:turns.map(clientTurn),
         profiles:[],connections:[],selection:null,cloud:false,browser:null,snapshot:null,
-        job:job?{mode:job.mode,label:job.label,review:job.pending?.prompt??null}:null};
+        job:status};
     }
     return {...computers(c,w),routines:routines.list(c,w),
       profiles,connections,threads,turns,library,selection:selection(),remaining:null,resetAt:null,
       cloud:!!connection('browser'),browser:id?browser.browserStatus(scope(id)):null,snapshot:id?browser.browserSnapshot(scope(id)):null,
-      job:job?{mode:job.mode,label:job.label,review:job.pending?.prompt??null}:null};
+      job:status};
   });
   const post = (path,handler) => onB('POST','/agents'+path,async c=>{
     const body = await c.json();
@@ -367,6 +400,10 @@ export function registerAgents({on, onB, today, readBooks}) {
   post('/decision',(c,b,w)=>{
     const job = jobs.get(w.find(b.thread).id);
     if (!job?.pending || job.pending.prompt.id!==b.id || typeof b.allow!=='boolean') fail('This review has expired.',409);
+    if (b.auto===true) {
+      if (!b.allow || !job.pending.prompt.autoEligible) fail('This action requires individual review.',409);
+      job.auto=true;
+    }
     job.pending.settle(b.allow);
   });
   post('/stop',(c,b,w)=>{
@@ -375,6 +412,7 @@ export function registerAgents({on, onB, today, readBooks}) {
   post('/send',(c,b,w)=>startTask(c,b,w));
   function startTask(c,b,w,scheduled=null) {
     scheduled?.signal.throwIfAborted();
+    if (b.approval!==undefined && !['ask','auto'].includes(b.approval)) fail('Choose Auto or Ask first.');
     const previous=b.thread?w.find(b.thread):null;
     const id=previous?.id || randomUUID();
     const agent=previous?.agent || b.agent;
@@ -426,7 +464,9 @@ export function registerAgents({on, onB, today, readBooks}) {
       if (reservation) releaseClientAi(reservation);
       throw e;
     }
-    const job={uid:w.uid,controller,mode,label:'Starting task'};
+    // Older clients without a preference retain the previous review behavior.
+    const auto=scheduled ? b.research===true : b.approval==='auto';
+    const job={uid:w.uid,controller,mode,label:'Starting task',auto};
     jobs.set(id,job);
     const events=[],sources=[];
     const recheck=()=>{
@@ -453,18 +493,24 @@ export function registerAgents({on, onB, today, readBooks}) {
         metered=true;
       }
     };
-    const approve=async(title,destination,details,external=false)=>{
+    attachLiveReply(job,recheck,count);
+    const approve=async(title,destination,details,type)=>{
       recheck();
+      const eligible=autoEligible(type,details,options);
+      if (job.auto && eligible) {
+        job.label=type==='search'?'Searching the web':type==='page'?'Reading '+new URL(details.address).hostname:'Preparing the draft';
+        return;
+      }
       if (scheduled) fail('This action needs interactive review.',409);
-      count(); // a proposed action is a delivered model response, even if declined
+      count();
       job.label='Waiting for review';
-      await waitForDecision(job,signal,{title,destination,details,external});
+      await waitForDecision(job,signal,{title,destination,details,external:type==='connector',autoEligible:eligible});
       recheck();
       job.label=title;
       record('Approved · '+title);
     };
     const options={scope:w.scope(scheduled?req:plan?[id,plan.revision]:id),scheduled:!!scheduled,web:plan?.web,
-      signal,selection,userId,recheck,record,addSources,approve,job,today,
+      research:!!scheduled && b.research===true,signal,selection,userId,recheck,record,addSources,approve,job,today,
       runRemote:task=>(mode==='hermes'?hermes:bridge).run(w,bot.id,{
         task:plan ? 'Accountant instructions: '+profile+'\n\nClient request: '+task : task,
         signal,recheck,requestId:req,onAccepted:label=>{
@@ -474,8 +520,8 @@ export function registerAgents({on, onB, today, readBooks}) {
       books:mode==='chat' && b.books===true,connections:!plan && !scheduled && b.connectors===true?w.connections:[],
       connection:scheduled || plan ? ()=>null : w.connection,
       business:c.business,readBooks:(path,opts)=>readBooks(c,path,opts)};
-    // Return immediately. The browser polls this thread, so reviews can wait
-    // without holding a proxy connection or replaying a side effect on refresh.
+    // The stream and polling endpoint only observe this task. Disconnecting
+    // does not replay an action or abandon a review.
     const finished=(async()=>{
       try {
         const answer=await respond(options,messages,profile,question,mode);
@@ -492,8 +538,9 @@ export function registerAgents({on, onB, today, readBooks}) {
           .run(reason+(events.some(e=>e.label.startsWith('Approved'))?' Check the activity and connected service before retrying.':''),json(sources),turn);
         return {thread:id,error:reason,status:e.status};
       } finally {
+        job.reset();
         jobs.delete(id);
-        if ((plan?.web && !scheduled) || (scheduled && mode==='page')) await browser.browserClose(options.scope);
+        if ((plan?.web && !scheduled) || (scheduled && (mode==='page' || options.research))) await browser.browserClose(options.scope);
       }
     })().catch(()=>{
       console.error('An agent task could not be finalized.');

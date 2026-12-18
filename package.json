@@ -1,12 +1,12 @@
 {
   "name": "nexgen-accounting",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "description": "Multi-business bookkeeping for accountants and their clients, with statement imports, transaction review and financial reports.",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
-    "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec \"tests/*.test.js\""
+    "test": "node --disable-warning=ExperimentalWarning --import ./tests/isolate-data.js --test --test-reporter=spec \"tests/*.test.js\""
   },
   "engines": {
     "node": ">=22.13"

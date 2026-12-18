@@ -201,7 +201,7 @@ const theBusiness = (id) => get('SELECT * FROM businesses WHERE id=?', Number(id
 registerAuth(on, uid => agentScheduler.pauseInvalid(uid));
 registerAiProviders(on, {requireClientAccount});
 registerClientChat({on, onB, today});
-const agentScheduler = registerAgents({on, onB, today, readBooks: async (context, path, {query = {}} = {}) => {
+const agentScheduler = registerAgents({on, onB, today, STREAMED, SECURITY, readBooks: async (context, path, {query = {}} = {}) => {
   // Reuse the same GET handlers and per-request authorization as the signed-in user.
   const url = new URL('/api/b/' + context.bid + path, 'http://localhost');
   if (url.pathname !== '/api/b/' + context.bid + path) bad('Invalid tool path.');

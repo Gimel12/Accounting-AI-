@@ -233,3 +233,24 @@ test('only the accountant manages provider settings, and book backups exclude th
   assert.doesNotMatch(files, /provider-settings|provider-master|access\.sqlite/);
   assert.equal(execFileSync('unzip', ['-p', archive, 'cuadra.db']).includes(key), false);
 });
+
+test('an online Ollama host with removed models cannot advertise stale catalog entries',async t=>{
+  let models=[{name:'gemma4:latest',size:100},{name:'qwen3.8:27b',size:200}];
+  const {directory,options}=fixture(t,async url=>response(url.endsWith('/api/tags')?{models}:{data:[]}));
+  writeFileSync(join(directory,'ollama-connection.json'),JSON.stringify({baseUrl:localUrl}));
+  const svc=createAiProviderService(options);
+  t.after(()=>svc.close());
+  const current=()=>svc.settings().providers.find(p=>p.id==='ollama');
+  await svc.update('ollama',{action:'refresh'});
+  assert.equal(current().models.length,2);
+  models=[];
+  await svc.checkLocalHosts();
+  assert.deepEqual(current().models,[]);
+  assert.equal(current().empty,true);
+  assert.equal(svc.offline('ollama','qwen3.8:27b'),true);
+  assert.equal(svc.offline('openai','gpt-6.2-sol'),false);
+  await assert.rejects(svc.update('ollama',{action:'refresh'}),/online with no compatible/);
+  models=[{name:'gemma4:latest',size:100}];
+  await svc.update('ollama',{action:'refresh'});
+  assert.deepEqual(current().models.map(m=>m.id),['gemma4:latest']);
+});

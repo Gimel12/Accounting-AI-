@@ -131,7 +131,7 @@ function AgentEditor({ draft, set, busy, data, catalog, showProviders }) {
         <span class="grow">The previous computer is unavailable. Confirm the replacement before saving.</span>
         <button type="button" class="btn sm" disabled=${busy} onClick=${() => chooseBackend(backend)}>Use ${data[backend].name}</button>
       </div>`}
-      ${computer ? html`<p>${data[backend] ? 'When the client confirms a task, ' + computers[backend] + ' receives these instructions with it. The computer manages its own web access. The app sends no book data.' : 'Reconnect this computer in Manage computers or choose another option.'}</p>`
+      ${computer ? html`<p>${data[backend] ? 'When the client sends a task or a schedule runs, ' + computers[backend] + ' receives these instructions with it. The computer manages its own web access. The app sends no book data.' : 'Reconnect this computer in Manage computers or choose another option.'}</p>`
         : (!data.hermes && !data.grok) && html`<p>Link a dedicated Hermes or Grok computer in Manage computers to use it here.</p>`}
     </section>
     <div class="ma-permissions">

@@ -65,15 +65,16 @@ export function createManagedAgents({db,on,assignment,computers}) {
     return {...s,agents:s.agents.map(a=>{
       const {nonce,...fields}=a;
       const {selection,ready}=resolve(w,s,a);
-      return {...fields,ready:ready && !localHostOffline(selection?.provider)};
+      return {...fields,ready:ready && !localHostOffline(selection?.provider,selection?.model)};
     })};
   }
   function client(c,w) {
     const s=state(c,w);
     const assigned=s.agents.filter(a=>a.enabled && (a.backend!=='default' || s.selection)).map(a=>{
       const {id,name,about,builtin,books,web,schedule}=a;
-      const {mode,ready,revision}=resolve(w,s,a);
-      return {id,name,about,builtin,books,web,schedule,mode,ready,revision};
+      const {mode,ready,revision,selection}=resolve(w,s,a);
+      return {id,name,about,builtin,books,web,schedule,mode,revision,
+        ready:ready && !localHostOffline(selection?.provider,selection?.model)};
     });
     const target=mode=>assigned.some(a=>a.mode===mode && a.ready) ? {name:s[mode].name} : null;
     return {assigned,hermes:target('hermes'),grok:target('grok')};
@@ -84,7 +85,7 @@ export function createManagedAgents({db,on,assignment,computers}) {
     if (!s.allowed || !a || (scheduled && !a.schedule)) fail('This agent is unavailable for this task.',403);
     const plan=resolve(w,s,a);
     if (!plan.ready) fail('Ask your accountant to check this agent’s connection.',403);
-    if (b.mode!==plan.mode || (b.books && !a.books) ||
+    if (b.mode!==plan.mode || (b.books && !a.books) || (b.research && (!scheduled || !a.web)) ||
         ['provider','model','effort','instructions','backend','hermesId','grokId','web','connectors','cloud']
           .some(key=>Object.hasOwn(b,key))) fail('Only your accountant can change this agent’s settings.',403);
     if (b.revision!==plan.revision) fail('This agent changed. Refresh and review your task again.',scheduled?403:409);

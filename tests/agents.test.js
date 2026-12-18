@@ -1,5 +1,5 @@
 // End-to-end agent tests. Temporary books, password-protected sessions, a loopback
-// model and no outbound calls. External actions are only proposed, never executed.
+// model and simulated external services. No outbound calls.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -60,12 +60,18 @@ before(async () => {
     for await (const chunk of req) parts.push(chunk);
     const body = JSON.parse(Buffer.concat(parts));
     requests.push(body);
-    try { res.end(JSON.stringify(await answer(body))); }
+    try {
+      const result=await answer(body);
+      if (typeof result==='function') await result(res);
+      else res.end(JSON.stringify(result));
+    }
     catch { res.statusCode = 503; res.end('{"error":"provider-private"}'); }
   });
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
-  app = await startServer({ env: { NEXGEN_LOCAL_AI_URL: 'http://127.0.0.1:' + provider.address().port + '/v1' } });
+  app = await startServer({ env: {
+    NODE_OPTIONS:'--import='+new URL('./agent-web-fixture.js',import.meta.url).href,
+    NEXGEN_LOCAL_AI_URL: 'http://127.0.0.1:' + provider.address().port + '/v1' } });
   ok(await app.post('/ai/providers/local', { action: 'refresh' }));
   const business = async name => ok(await app.post('/businesses', { name })).id;
   first = await business('Moss Books');
@@ -339,4 +345,117 @@ test('book tools redact common private identifiers embedded in free text', async
   const result=requests.at(-1).messages.at(-1).content;
   assert.match(result,/Redact me \[private\]/);
   assert.doesNotMatch(result,/000-00-0000/);
+});
+
+test('Auto goes from a question through research and a page to a sourced answer, with a single optional review in Ask first', async () => {
+  const user=await login('agents-auto',{...selection,dailyLimit:3});
+  const base=path(first);
+  const query='site:irs.gov 2026 tax year standard deduction 2025 comparison additional aged blind';
+  for (const approval of ['auto','ask']) {
+    let i=0;
+    const steps=[
+      reply('May I search the official IRS website for the latest rules?'),
+      tool('search_web',{query}),
+      tool('open_page',{url:'https://reference.example/guide'}),
+      reply('The sample color is violet.'),
+    ];
+    answer=()=>steps[i++];
+    const input=await task(user,{approval,agent:'formation',message:'Check the official guidance.'});
+    const {thread}=ok(await user.post(base+'/send',input));
+    if (approval==='ask') {
+      const state=await poll(user,thread,s=>!s.job||s.job.review);
+      const review=state.job?.review;
+      assert.ok(review?.autoEligible,JSON.stringify(state.turns));
+      assert.equal(review.details.query,query);
+      ok(await user.post(base+'/decision',{thread,id:review.id,allow:true,auto:true}));
+    }
+    const state=await poll(user,thread,s=>!s.job||s.job.review);
+    assert.equal(state.job,null);
+    const turn=state.turns[0];
+    assert.equal(turn.answer,'The sample color is violet.',JSON.stringify(turn));
+    assert.ok(turn.sources.some(s=>s.url==='https://reference.example/guide'));
+    assert.equal(turn.events.filter(e=>e.label.startsWith('Approved')).length,approval==='auto'?0:1);
+    assert.match(requests.at(-1).messages.at(-1).content,/violet/);
+    assert.match(requests.at(-2).messages.at(-1).content,/Example guidance/);
+    assert.equal(i,4);
+  }
+  assert.equal(ok(await chat(user)).remaining,1);
+});
+
+test('Auto does not authorize outbound steps after reading private books or on token links',async()=>{
+  const user=await login('agents-privacy',{...selection,dailyLimit:4});
+  const base=path(first);
+  for (const [name,input] of [
+    ['open_page',{url:'https://reference.example/confirm?token=test'}],
+    ['search_web',{query:'someone@example.com'}],
+    ['list_accounts',{}],
+  ]) {
+    answer=body=>body.messages.at(-1).role==='tool'?tool('search_web',{query:'Public guidance'}):tool(name,input);
+    const {thread}=ok(await user.post(base+'/send',await task(user,{approval:'auto'})));
+    const state=await poll(user,thread,s=>!s.job||s.job.review);
+    const review=state.job?.review;
+    assert.equal(review?.autoEligible,false,JSON.stringify(state.turns));
+    const decision={thread,id:review.id};
+    assert.equal((await user.post(base+'/decision',{...decision,allow:true,auto:true})).status,409);
+    ok(await user.post(base+'/decision',{...decision,allow:false}));
+    await poll(user,thread);
+  }
+});
+
+test('live previews survive reconnect without replay, stay scoped, and stop on cancellation or grant loss',async()=>{
+  const base=path(first);
+  for (const scenario of ['done','revoke','stop']) {
+    const user=await login('live-'+scenario,{...selection,dailyLimit:2});
+    const start=requests.length;
+    const release=Promise.withResolvers();
+    answer=()=>async res=>{
+      const frame=(content,finish_reason=null)=>'data: '+JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})+'\n\n';
+      res.setHeader('Content-Type','text/event-stream');
+      res.write(frame('First words'));
+      await release.promise;
+      res.end(frame(' and final words.','stop')+'data: [DONE]\n\n');
+    };
+    const {thread}=ok(await user.post(base+'/send',await task(user,{approval:'auto'})));
+    const route='/stream?thread='+thread;
+    const get=async()=>{
+      const res=await user.request(base+route,{signal:AbortSignal.timeout(6000)});
+      assert.match(res.headers.get('content-type'),/event-stream/);
+      assert.match(res.headers.get('cache-control'),/no-store/);
+      return res.body.pipeThrough(new TextDecoderStream()).getReader();
+    };
+    try {
+      assert.equal((await app.session().call(base+route)).status,401);
+      assert.equal((await peer.call(base+route)).status,404);
+      assert.equal((await user.call(path(second)+route)).status,404);
+      const reader=await get();
+      let text='';
+      while(!text.includes('First words')) {
+        const {value,done}=await reader.read();
+        assert.ok(!done);
+        text+=value;
+      }
+      await reader.cancel();
+      const waiting=ok(await chat(user,thread));
+      assert.equal(waiting.job.partial,'First words');
+      assert.equal(waiting.turns[0].answer,null);
+      const next=await get();
+      assert.match((await next.read()).value,/First words/);
+      if (scenario==='revoke') ok(await app.patch('/access/users/'+user.id,{grants:[grant(second)]}));
+      if (scenario==='stop') ok(await user.post(base+'/stop',{thread}));
+      release.resolve();
+      let rest='';
+      for (;;) {
+        const {done,value}=await next.read();
+        if (done) break;
+        rest+=value;
+      }
+      assert.match(rest,/"done":true/);
+      if (scenario!=='done') assert.doesNotMatch(rest,/final words/);
+      if (scenario==='revoke') ok(await app.patch('/access/users/'+user.id,{grants:[grant(first),grant(second)]}));
+      const result=await poll(user,thread);
+      assert.equal(result.turns[0].answer,scenario==='done'?'First words and final words.':null);
+      assert.equal(result.remaining,1);
+      assert.equal(requests.length,start+1);
+    } finally { release.resolve(); }
+  }
 });

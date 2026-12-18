@@ -103,7 +103,7 @@ test('custom agents are business-scoped, versioned and metered without a login d
   assert.doesNotMatch(JSON.stringify(result),/private thoughts|ollama|qwen/);
   assert.equal(calls[0].tools,undefined);
   assert.equal(calls[0].think,false);
-  assert.equal(calls[0].stream,false);
+  assert.equal(calls[0].stream,true);
   assert.equal(calls[0].model,model);
   assert.deepEqual(calls[0].options,{num_ctx:32768,num_predict:32768,temperature:0.6});
   assert.match(calls[0].messages.at(-1).content,/fictional receipts/);
@@ -165,4 +165,27 @@ test('Ollama local tool round trip strips private thinking and accepts only inst
   assert.equal(calls[1].messages.at(-1).tool_name,'list_accounts');
   assert.deepEqual(calls[1].messages.at(-2).tool_calls[0].function.arguments,{});
   await assert.rejects(ollamaChat({}, {messages:[]}, async()=>({...reply('truncated'),done_reason:'length'})),{status:502});
+});
+
+test('a scheduled report uses public tools only when the assignment and the saved task allow them', async t=>{
+  const {base,client,state,save,plan,calls}=await fixture(t);
+  const agent=(await save(profile)).agents.at(-1);
+  const schedule={name:'Weekly check',frequency:'weekly',weekday:1,time:'09:00',timezone:'America/New_York',enabled:false};
+  const saveTask=async research=>client.post(base+'/routines/save',{...await plan(),...schedule,research});
+  assert.equal((await saveTask(true)).status,403);
+  await save({...agent,web:true});
+  for (const research of [false,true]) {
+    const item=ok(await saveTask(research));
+    assert.equal(item.research,research);
+    const {id}=ok(await client.post(base+'/routines/run',{id:item.id,message:item.message,revision:item.revision}));
+    let run;
+    for (let i=0;i<150;i++) {
+      run=(await state()).routines.find(r=>r.id===item.id)?.history.find(h=>h.id===id);
+      if (run?.status==='completed') break;
+      await delay(20);
+    }
+    assert.equal(run?.status,'completed');
+    const tools=(calls.at(-1).tools??[]).map(tool=>tool.function.name).sort();
+    assert.deepEqual(tools,research?['open_page','search_web']:[]);
+  }
 });

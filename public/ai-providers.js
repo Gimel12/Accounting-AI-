@@ -31,7 +31,7 @@ function ProviderEditor({ provider, clientId, catalog }) {
   const [notice, setNotice] = useState('');
   const ollama = provider.id === 'ollama';
   const local = provider.id === 'local' || ollama;
-  const source = provider.offline ? 'Check the server and refresh models' : ollama ? (provider.configured ? 'Local endpoint configured' : 'Local endpoint unavailable')
+  const source = provider.empty ? 'Online · No compatible models installed' : provider.offline ? 'Check the server and refresh models' : ollama ? (provider.configured ? 'Local endpoint configured' : 'Local endpoint unavailable')
     : clientId && provider.keySource === 'shared' ? 'Shared key'
     : provider.keySource === 'client' ? 'Client-specific key'
     : provider.keySaved ? 'Saved key' : local && provider.configured ? 'Local endpoint configured' : 'No saved key';

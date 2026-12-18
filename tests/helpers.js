@@ -95,7 +95,7 @@ export function testSession(base) {
     return { status: res.status, events, of, chat: of('done')[0]?.chat, text: of('delta').map((d) => d.text).join('') };
   };
   return {
-    call, stream, cookie: () => cookie,
+    call, request, stream, cookie: () => cookie,
     login: (username, password) => send('POST')('/auth/login', { username, password }),
     post: send('POST'), patch: send('PATCH'), put: send('PUT'),
     del: (path) => call(path, { method: 'DELETE' }),

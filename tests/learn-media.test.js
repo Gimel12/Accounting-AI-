@@ -117,18 +117,25 @@ test('public lesson paths serve installed video, poster, and captions with the c
   const app = await startServer();
   t.after(() => app.stop());
   const render = (path, options = {}) => fetch(app.base + path, options);
-  const video = await render('/learn/start.mp4', { headers: { range: 'bytes=0-15' } });
-  assert.equal(video.status, 206);
-  assert.equal(video.headers.get('content-type'), 'video/mp4');
-  assert.equal(video.headers.get('x-content-type-options'), 'nosniff');
-  assert.equal((await bytes(video)).subarray(4, 8).toString('ascii'), 'ftyp');
-  const cover = await render('/learn/start.jpg'), captions = await render('/learn/start.vtt');
-  assert.equal(cover.status, 200);
-  assert.equal(cover.headers.get('content-type'), 'image/jpeg');
-  assert.deepEqual((await bytes(cover)).subarray(0, 3), Buffer.from([255, 216, 255]));
-  assert.equal(captions.status, 200);
-  assert.match(captions.headers.get('content-type'), /^text\/vtt\b/);
-  assert.match(await captions.text(), /^WEBVTT/);
+  assert.ok(lessons.some(lesson => lesson.id === 'agents'));
+  for (const lesson of lessons) {
+    const base = '/learn/' + lesson.id;
+    const video = await render(base + '.mp4?v=' + lesson.videoVersion, { headers: { range: 'bytes=0-15' } });
+    assert.equal(video.status, 206, base);
+    assert.equal(video.headers.get('content-type'), 'video/mp4');
+    assert.equal(video.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal((await bytes(video)).subarray(4, 8).toString('ascii'), 'ftyp');
+    const cover = await render(base + '.jpg'), captions = await render(base + '.vtt?v=' + lesson.captionVersion);
+    assert.equal(cover.status, 200, base);
+    assert.equal(cover.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual((await bytes(cover)).subarray(0, 3), Buffer.from([255, 216, 255]));
+    assert.equal(captions.status, 200, base);
+    assert.match(captions.headers.get('content-type'), /^text\/vtt\b/);
+    const vtt = await captions.text();
+    assert.match(vtt, /^WEBVTT/);
+    const narration = vtt.split(/\r?\n/).filter(line => line && line !== 'WEBVTT' && !/^\d+$/.test(line) && !line.includes('-->')).join(' ');
+    assert.equal(narration, lesson.steps.map(step => step.narration).join(' '), base + ' captions match the transcript');
+  }
   const js = await render('/app.js', { headers: { range: 'bytes=0-1' } });
   assert.equal(js.status, 200);
   assert.equal(js.headers.get('accept-ranges'), null);

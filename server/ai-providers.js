@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ollamaConnection, ollamaChat, installedModels } from './agent-ollama.js';
 import { agentStep } from './agent-model.js';
+import { readAgentStream } from './agent-stream.js';
 import { DATA_DIR } from './config.js';
 
 const LABELS = { xai: 'xAI / Grok', openai: 'OpenAI', anthropic: 'Anthropic / Claude', local: 'Local model', ollama: 'Local · Ollama' };
@@ -189,20 +190,28 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
       if (existing?.until>Date.now()) return existing.done;
       const check={until:Date.now()+60000};
       check.done=request(id,'',id==='ollama'?'/api/tags':'/models',{timeout:1800})
-        .then(()=>{check.offline=false;},e=>{check.offline=![401,403].includes(e.upstreamStatus);});
+        .then(result=>{
+          check.offline=false;
+          if (id==='ollama') check.installed=new Set((installedModels(result) || []).map(m=>m.id));
+        },e=>{check.offline=![401,403].includes(e.upstreamStatus);});
       probes.set(id,check);
       return check.done;
     }));
   }
-  const offline=id=>probes.get(id)?.until>Date.now() && !!probes.get(id)?.offline;
+  const probe=id=>probes.get(id)?.until>Date.now() ? probes.get(id) : null;
+  const offline=(id,model)=>{
+    const status=probe(id);
+    return !!(status?.offline || (status?.installed && (model ? !status.installed.has(model) : !status.installed.size)));
+  };
   function settings(userId) {
     return { providers: Object.entries(LABELS).filter(([id])=>id!=='ollama' || ollama).map(([id, label]) => {
       if (id==='local' && ollama) label='Local · '+(local.runtime==='vllm'?'vLLM':'OpenAI compatible');
       const row = effective(id, userId);
       const keySaved = !!read.get(userId || 0, id)?.credential;
       const configured = isLocal(id) ? !!base[id] : !!row?.credential;
-      return { id, label, configured, keySaved, ...(offline(id)?{offline:true}:{}), keySource: row?.credential ? (row.scope ? 'client' : 'shared') : null,
-        models: configured && row ? JSON.parse(row.models).map(({id,label,efforts,defaultEffort,chatCompletions}) =>
+      const installed=probe(id)?.installed;
+      return { id, label, configured, keySaved, ...(installed?.size===0 ? {empty:true} : offline(id)?{offline:true}:{}), keySource: row?.credential ? (row.scope ? 'client' : 'shared') : null,
+        models: configured && row ? JSON.parse(row.models).filter(m=>!installed || installed.has(m.id)).map(({id,label,efforts,defaultEffort,chatCompletions}) =>
           ({id,label,efforts,defaultEffort,...(chatCompletions ? {agents:false} : {})})) : [], updatedAt: row?.scanned || null };
     }) };
   }
@@ -217,15 +226,17 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     if (effort != null && effort !== '' && !model.efforts.includes(effort)) problem(400, 'Choose a supported reasoning level.');
     return { provider, model: model.id, ...(effort ? { effort } : {}) };
   }
-  async function request(provider, key, path, { payload, signal, timeout = 20000 } = {}) {
+  async function request(provider, key, path, { payload, signal, onDelta, timeout = 20000 } = {}) {
     if (!base[provider]) problem(400, 'The local AI service address has not been configured.');
     const headers = provider === 'anthropic' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : key ? { Authorization: 'Bearer ' + key } : {};
     if (payload) headers['Content-Type'] = 'application/json';
     // No upstream body, headers, prompts, URLs or credential fragments enter a client error or log.
+    let listenerFailure;
     try {
       const deadline = AbortSignal.timeout(timeout);
+      const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
       const res = await transport(base[provider] + path, { method: payload ? 'POST' : 'GET', headers,
-        ...(payload ? { body: JSON.stringify(payload) } : {}), redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+        ...(payload ? { body: JSON.stringify(payload) } : {}), redirect: 'error', signal: stop });
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
         const label = LABELS[provider];
@@ -236,8 +247,18 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
         if (res.status === 429) problem(429, label + ' has reached a rate or usage limit.');
         problem(502, label + ' could not complete the request (HTTP ' + res.status + ').');
       }
+      const mime = res.headers?.get?.('content-type')?.split(';')[0].trim().toLowerCase();
+      if (onDelta && (mime === 'text/event-stream' || (provider === 'ollama' && ['application/x-ndjson','application/ndjson'].includes(mime)))) {
+        return await readAgentStream(provider, res.body, key, stop, text => {
+          try { onDelta(text); }
+          catch (error) { listenerFailure = {error}; throw error; }
+        });
+      }
+      // A compatible server can answer stream:true with a normal JSON reply.
+      // Use that reply once, never retry a request that may already be billed.
       return await res.json();
     } catch (err) {
+      if (listenerFailure) throw listenerFailure.error;
       if (signal?.aborted) throw signal.reason;
       if (err.status) throw err;
       problem(502, LABELS[provider] + ' could not be reached or returned an unreadable response.');
@@ -264,7 +285,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
       for (const row of rows) if (chatModel(provider, row)) found.set(row.id, modelInfo(provider, row, local.runtime));
       path = provider === 'anthropic' && page.has_more && page.last_id ? '/models?limit=1000&after_id=' + encodeURIComponent(page.last_id) : null;
     }
-    if (!found.size) problem(400, 'The provider returned no compatible text models.');
+    if (!found.size) problem(400, provider==='ollama' ? 'Ollama is online with no compatible local models. Refresh after installing a model with tool support.' : 'The provider returned no compatible text models.');
     const preferred = (provider==='ollama' ? ollama : local).preferredModel;
     return [...found.values()].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || a.label.localeCompare(b.label));
   }
@@ -369,13 +390,24 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     const record = effective(provider, userId);
     const key = unseal(record);
     const details = JSON.parse(record.models).find(m => m.id === model);
-    return agentStep({ ...options, provider:provider==='ollama'?'local':provider,
-      local:provider==='ollama'?ollama:local, details, request: async (path, payload, signal) => {
-      if (provider==='ollama') return ollamaChat(ollama,payload,body=>request(provider,'','/api/chat',{payload:body,signal,timeout:240000}));
-      const result = await request(provider, key, path, { payload, signal, timeout: 90000 });
-      if (key && JSON.stringify(result).includes(key)) problem(502, 'The provider returned an unusable response.');
-      return result;
-    } });
+    let published = false;
+    const onDelta = options.onDelta && (text => {
+      options.signal?.throwIfAborted();
+      published = true;
+      options.onDelta(text);
+      options.signal?.throwIfAborted();
+    });
+    const step = await agentStep({ ...options, onDelta, provider:provider==='ollama'?'local':provider,
+      local:provider==='ollama'?ollama:local, details, request: async (path, payload, signal, notify) => {
+        if (provider==='ollama') return ollamaChat(ollama,payload,body=>request(provider,'','/api/chat',
+          {payload:body,signal,onDelta:notify,timeout:240000}));
+        const result = await request(provider, key, path, { payload, signal, onDelta:notify, timeout:90000 });
+        if (key && JSON.stringify(result).includes(key)) problem(502, 'The provider returned an unusable response.');
+        return result;
+      } });
+    if (key && step.text.includes(key)) problem(502, 'The provider returned an unusable response.');
+    if (!published && step.text && !step.calls.length && !step.paused) onDelta?.(step.text);
+    return step;
   }
   return { settings, checkLocalHosts, offline, validated, update, complete, localAccountantModel, agent, agentConnection, close: () => db.close() };
 }
@@ -383,7 +415,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
 let singleton;
 const service = () => singleton ||= createAiProviderService();
 export const checkLocalHosts = () => service().checkLocalHosts();
-export const localHostOffline = id => service().offline(id);
+export const localHostOffline = (id,model) => service().offline(id,model);
 export const providerSettings = userId => service().settings(userId);
 export const validateSelection = (selection, userId) => service().validated(selection, userId);
 export const runAgentStep = options => service().agent(options);
