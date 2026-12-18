@@ -1,7 +1,10 @@
 import { html, useRef, useState, Icon, Modal, Field, href, confirmDialog } from './lib.js';
 import { useCatalog, ProviderList, providerNames } from './ai-providers.js';
+import { GrokPanel } from './agent-grok.js';
+import { HermesPanel } from './agent-hermes.js';
 
-const tabs = [['model','Model','sparkle'], ['connections','Connections','plug'], ['browser','Browser','desktop']];
+const tabs = [['model','Model','sparkle'], ['connections','Connections','plug'], ['browser','Browser','desktop'], ['computers','Computers','agents']];
+const computers = [['grok','Grok Bot'], ['hermes','Hermes']];
 
 function ClientModel({ data: { selection, remaining } }) {
   return html`<div class="ags-stack">
@@ -169,22 +172,47 @@ function Browser({ data, save, busy, clear }) {
   </div>`;
 }
 
-export function AgentSettings({ ctx, data, post, refresh, onClose, initial = 'model' }) {
-  const [tab, setTab] = useState(initial);
+export function useSettingsActions(post) {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const clear = () => setNotice(null);
+  const markBusy = value => { pending.current = value; setBusy(value); };
   const save = async (path, body, message) => {
     if (pending.current) return false;
-    pending.current = true; setBusy(true); clear();
+    markBusy(true); clear();
     try {
       await post(path, body);
       setNotice({ message });
       return true;
     } catch (e) { setNotice({ error: true, message: e.message }); return false; }
-    finally { pending.current = false; setBusy(false); }
+    finally { markBusy(false); }
   };
+  return { notice, busy, pending, clear, markBusy, save };
+}
+
+export function ComputerSettings({ data, post, refresh, actions, initial, managed = false }) {
+  const { busy, clear, markBusy, save } = actions;
+  const [computer, setComputer] = useState(() => {
+    if (initial) return initial;
+    if (data.hermes && !data.grokSetup) return 'hermes';
+    return data.hermesAllowed && !data.grokAllowed ? 'hermes' : 'grok';
+  });
+  const Panel = computer === 'hermes' ? HermesPanel : GrokPanel;
+  return html`<div>
+    <div class="ags-computers" role="group" aria-label="Computer provider">
+      ${computers.map(([id,label]) => html`<button type="button" key=${id} aria-pressed=${computer === id} disabled=${busy}
+        onClick=${() => { clear(); setComputer(id); }}>${label}</button>`)}
+    </div>
+    <${Panel} data=${data} post=${post} onBusy=${markBusy} save=${save} clear=${clear} busy=${busy} refresh=${refresh} managed=${managed}/>
+  </div>`;
+}
+
+export function AgentSettings({ ctx, data, post, refresh, onClose, initial = 'model' }) {
+  const direct = computers.some(([id]) => id === initial);
+  const [tab, setTab] = useState(direct ? 'computers' : initial);
+  const actions = useSettingsActions(post);
+  const { pending, notice, clear, busy, save } = actions;
   const close = () => { if (!pending.current) { refresh(); onClose(); } };
   const Panel = tab === 'browser' ? Browser : tab === 'connections' ? Connections : ctx.accountant ? AccountantModel : ClientModel;
   return html`<${Modal} title="Agent settings" onClose=${close}>
@@ -194,7 +222,8 @@ export function AgentSettings({ ctx, data, post, refresh, onClose, initial = 'mo
           onClick=${() => { clear(); setTab(id); }}><${Icon} name=${icon} size=${15}/>${label}</button>`)}
       </div>
       <div class="modal-body ags-body" key=${tab}>
-        <${Panel} ctx=${ctx} data=${data} save=${save} clear=${clear} busy=${busy} close=${close} refresh=${refresh}/>
+        ${tab === 'computers' ? html`<${ComputerSettings} data=${data} post=${post} refresh=${refresh} actions=${actions} initial=${direct ? initial : null}/>`
+          : html`<${Panel} ctx=${ctx} data=${data} save=${save} clear=${clear} busy=${busy} close=${close} refresh=${refresh}/>`}
       </div>
       <div class="modal-foot ags-foot">
         ${notice ? html`<span class=${notice.error ? 'ags-error' : 'ags-success'} role=${notice.error ? 'alert' : 'status'}>${notice.message}</span>`

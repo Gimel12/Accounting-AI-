@@ -91,6 +91,9 @@ export function agentTools(options) {
   const {scope, signal, recheck, readBooks, connections, connection, selection, business, approve, record, addSources, books} = options;
   const actions = new Map();
   function add(name, description, input_schema, run) {
+    // Unattended tasks cannot invoke interactive tools, even if a provider
+    // asks to call a tool that was never advertised.
+    if (options.scheduled && !readable.has(name)) return;
     actions.set(name, {schema:{name,description,input_schema},run});
   }
   if (books) for (const t of TOOLS.filter(t=>t.mode==='read' && readable.has(t.name))) {

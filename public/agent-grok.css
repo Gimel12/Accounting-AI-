@@ -1,0 +1,12 @@
+.agg-routine { background: #f7fbfa; }
+.agg-copy { margin-top: 10px; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.agg-routine textarea { margin-top: 9px; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+.agg-link { gap: 10px; }
+.agg-confirm { margin: 0; line-height: 1.45; color: var(--ags-muted); }
+.agg-confirm input { accent-color: var(--accent); }
+.agg-panel .ags-state { flex: none; }
+.agg-off { color: var(--ags-muted); background: #f0f4f3; }
+@media (max-width: 500px) {
+  .agg-routine textarea { font-size: 16px; }
+  .agg-copy .btn { padding-inline: 7px; }
+}

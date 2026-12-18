@@ -1,6 +1,7 @@
 import { html, api, Icon, useState, useEffect, useRef, Field, Modal, confirmDialog, toast } from './lib.js';
 import { Markdown } from './assistant.js';
 import { AgentSettings } from './agent-settings.js';
+import { Routines, isComputer, service, computer, confirmRemote } from './agent-routines.js';
 import { BrowserPanel } from './agent-page.js';
 import { providerNames } from './ai-providers.js';
 
@@ -64,7 +65,7 @@ function Review({review,decide,busy}) {
   </section>`;
 }
 
-function Reply({turn:t,agent,toggle,prepare,showPage,hasPage}) {
+function Reply({turn:t,agent,toggle,prepare,showPage,hasPage,computers}) {
   const [expanded,setExpanded]=useState(false);
   const download=()=>{
     const link=document.createElement('a');
@@ -75,8 +76,8 @@ function Reply({turn:t,agent,toggle,prepare,showPage,hasPage}) {
   return html`<article class="ag-turn" id=${'ag-turn-'+t.id}>
     <div class="ag-question">${t.question}</div>
     ${(t.answer||t.error)&&html`<div class="ag-reply">
-      <div class="ag-row ag-by">${mark(agent)}<b>${t.mode==='chat'?agent.name:({page:'Browser',search:'Web search',overview:'Book summary'})[t.mode]}</b>
-        <small>${clock(t.created)}</small></div>
+      <div class="ag-row ag-by">${mark(agent)}<b>${t.mode==='chat'?agent.name:({page:'Browser',search:'Web search',overview:'Book summary',grok:'Grok Bot',hermes:'Hermes'})[t.mode]}</b>
+        <small>${isComputer(t.mode) && t.model ? t.model+' · ' : ''}${clock(t.created)}</small></div>
       ${t.error&&html`<p class="form-error">${t.error}</p>`}
       ${t.answer&&(t.mode==='chat'?html`<${Markdown} text=${t.answer} sources=${t.sources}/>`:html`
         <div class="ag-plain">${t.mode==='search'&&!expanded?'Found '+t.sources.length+' sources. Open a result or use its browser button to read it here.':t.mode==='page'&&!expanded?t.answer.split('\n')[0]:t.answer}</div>
@@ -90,6 +91,8 @@ function Reply({turn:t,agent,toggle,prepare,showPage,hasPage}) {
         ${hasPage&&html`<button onClick=${showPage}>${icon('desktop',14)} View page</button>`}
         <button onClick=${toggle}>${icon(t.saved?'check':'folder',14)}${t.saved?'Saved':'Save'}</button>
         <button onClick=${download}>${icon('download',14)} Download</button>
+        ${isComputer(t.mode) && computers.filter(([id])=>id!==t.mode).map(([id,symbol,label])=>html`
+          <button key=${id} onClick=${()=>prepare(id,t.question)} title="Copy the task into the composer for review">${icon(symbol,14)} Try with ${label}</button>`)}
       </div>`}
     </div>`}
   </article>`;
@@ -117,12 +120,18 @@ export function Agents({ctx}) {
     const timer=setTimeout(()=>refresh(), Math.max(1000,Date.parse(data.resetAt)-Date.now()+250));
     return ()=>clearTimeout(timer);
   },[data?.resetAt,thread]);
-  const active=data?.threads.some(t=>t.active);
+  const active=data?.threads.some(t=>t.active) || data?.grokSetup?.status==='testing' || data?.hermesSetup?.status==='testing' || data?.routines?.some(r=>r.running);
   useEffect(()=>{
-    if(!active&&!data?.browser)return;
-    const timer=setTimeout(()=>refresh(),data.job&&!data.job.review?1100:active?4000:30000);
-    return ()=>clearTimeout(timer);
-  },[data,thread,error]);
+    if(!active && !data?.browser && !data?.routines?.some(r=>r.enabled)) return;
+    const interval=data.job&&!data.job.review?1100:active?4000:30000;
+    let stopped=false, timer;
+    const poll=async()=>{
+      await refresh();
+      if (!stopped) timer=setTimeout(poll,interval);
+    };
+    timer=setTimeout(poll,interval);
+    return ()=>{stopped=true;clearTimeout(timer);};
+  },[data,thread]);
   useEffect(()=>{
     if (!log.current) return;
     const node=target.current&&document.getElementById('ag-turn-'+target.current);
@@ -151,18 +160,49 @@ export function Agents({ctx}) {
   const all=[...agents,...data.profiles.map(custom)];
   const agent=all.find(a=>a.id===chosen)||agents[0];
   const job=data.job,model=data.selection,review=job?.review;
+  const remote=isComputer(mode), recipient=computer(data,mode);
+  const services=[['grok','agents','Grok Bot'],['hermes','zap','Hermes']];
+  const computers=services.filter(([id])=>computer(data,id));
+  const available=services.filter(([id])=>data[id+'Allowed'] && !computer(data,id));
+  const testing=data.grokAllowed && data.grokSetup?.status==='testing' && !data.grok;
+  const setup=testing?'grok':available[0]?.[0];
+  const modes=[['chat','sparkle','Chat'],['search','globe','Search'],['page','desktop','Browser'],...computers];
+  const remoteJob=isComputer(job?.mode);
+  const stopLabel=job?.mode==='grok'?'Stop waiting for Grok Bot':job?.mode==='hermes'?'Request stop in Hermes':'Stop';
+  const stop=()=>action(async()=>{
+    if (remoteJob) {
+      const grok=job.mode==='grok';
+      const approved=await confirmDialog({title:stopLabel+'?',
+        body:grok?'The task may continue in Grok. To cancel it, stop the run in Grok too.':
+          'We’ll ask Hermes to stop. Check the remote run in Hermes to confirm it stopped.',
+        confirmLabel:grok?'Stop waiting':'Request stop',cancelLabel:'Keep waiting'});
+      if (!approved) return;
+    }
+    await post('/stop',{thread});
+  });
   const goThread=(id,turn)=>select(data.threads.find(t=>t.id===id)?.agent||'books',id,turn);
   const send=(kind=mode)=>{
     if(job||busy||(!draft.trim()&&kind!=='overview'))return;
     if(kind==='chat'&&!model){setModal('model');return;}
     action(async()=>{
-      const body={message:draft.trim(),agent:agent.id,thread,mode:kind,books,connectors,cloud:data.cloud,provider:model?.provider,model:model?.model};
+      // The external bot gets one explicitly reviewed task, with no chat history,
+      // book access, model configuration or connector permissions attached.
+      const task={message:draft.trim(),agent:agent.id,thread,mode:kind};
+      let body;
+      if(isComputer(kind)){
+        const bot=computer(data,kind);
+        if(!bot) throw new Error('Reconnect '+service(kind)+' in Agent settings.');
+        if(!await confirmRemote(data,kind,task.message,'Send to '+(kind==='grok'?'Grok Bot':'Hermes')+'?','Send task'))return;
+        body={...task,[kind+'Id']:bot.id,books:false};
+      } else {
+        body={...task,books,connectors,cloud:data.cloud,provider:model?.provider,model:model?.model};
+      }
       const key=JSON.stringify(body);
       if(retry.current?.key!==key)retry.current={key,id:requestId()};
       const next=await api(base+'/send',{method:'POST',body:{...body,requestId:retry.current.id}});
       retry.current=null;setPanel('');
       if(kind!=='overview')setDraft('');
-      setMode('chat');
+      setMode(isComputer(kind)?kind:'chat');
       if(next.thread!==thread)setThread(next.thread);
       else await refresh();
     });
@@ -191,10 +231,15 @@ export function Agents({ctx}) {
   const noModel=mode==='chat'&&!model;
   const showPage=()=>setModal('page');
   const setTool=kind=>{
-    if (kind!==mode) setDraft('');
+    if (kind!==mode && !(isComputer(mode)&&isComputer(kind))) setDraft('');
     setMode(kind);input.current?.focus();
   };
-  const prompt=mode==='page'?'Paste a public https:// address…':mode==='search'?'Search for public information…':'Message '+agent.name+'…';
+  const suggestions=remote ? [
+    ['globe','Check the official EIN instructions',mode,'Find the current IRS page on EIN applications. Give me the official link and a preparation checklist. Do not start an application.'],
+    ['building','Research how to start a Florida LLC',mode,'Visit the official Florida state website and draft an LLC formation checklist with source links. Do not fill or submit a form.'],
+    ['list','Prepare a monthly close checklist',mode,'Draft a monthly bookkeeping checklist for a small service business. Use public sources only.']
+  ] : agent.ideas;
+  const prompt=remote?'Describe a task for '+(mode==='grok'?'Grok Bot':'Hermes')+'…':mode==='page'?'Paste a public https:// address…':mode==='search'?'Search for public information…':'Message '+agent.name+'…';
   return html`<section class=${'ag-space '+(panel?'show-'+panel:'')} style=${{'--ag-tone':agent.color}}>
     ${panel&&html`<button class="ag-shade" aria-label="Close panel" onClick=${()=>setPanel('')}/>`}
     <aside class="ag-rail" aria-label="Your agents">
@@ -228,37 +273,44 @@ export function Agents({ctx}) {
       <div class="ag-log" ref=${log} aria-label="Conversation">
         ${!data.turns.length?html`<div class="ag-intro">
           <div class="ag-emblem">${mark(agent,true)}${icon('sparkle',24)}</div>
-          <h2>${agent.heading}</h2>
-          <p>${agent.instructions||'Try a suggestion or start with your own question.'}</p>
-          <div class="ag-ideas">${agent.ideas.map(([symbol,label,kind='chat',value=label])=>html`<button onClick=${()=>prepare(kind,value)}>
+          <h2>${remote && recipient?'What should '+recipient.name+' work on?':agent.heading}</h2>
+          <p>${remote?'Review your task before sending it. Each task starts without this chat’s history.':agent.instructions||'Try a suggestion or start with your own question.'}</p>
+          <div class="ag-ideas">${suggestions.map(([symbol,label,kind='chat',value=label])=>html`<button onClick=${()=>prepare(kind,value)}>
             ${icon(symbol,18)}<span>${label}</span>${icon('right',14)}</button>`)}</div>
           ${agent.instructions&&html`<button class="ag-link" onClick=${removeProfile}>Remove agent</button>`}
         </div>`:html`<div class="ag-messages">
-          ${data.turns.map(t=>html`<${Reply} key=${t.id} turn=${t} agent=${agent} prepare=${prepare} showPage=${showPage}
+          ${data.turns.map(t=>html`<${Reply} key=${t.id} turn=${t} agent=${agent} computers=${computers} prepare=${prepare} showPage=${showPage}
             hasPage=${data.browser&&t.sources.some(s=>s.url===data.browser.url)} toggle=${()=>action(()=>post('/save',{thread,turn:t.id,saved:!t.saved}))}/>`)}
           ${review?html`<${Review} review=${review} busy=${busy} decide=${allow=>action(()=>post('/decision',{thread,id:review.id,allow}))}/>`:
-            job&&html`<div class="ag-row ag-working" role="status"><i/>${job.label}…</div>`}
+            job&&html`<div class="ag-row ag-working" role="status"><i/><span>${job.label}
+              ${remoteJob&&html`<small class="ag-remote-wait">${job.mode==='grok'?'Approve actions in Grok. Stopping here won’t cancel the task in Grok.':
+                'Review actions in Hermes. If you request a stop, check Hermes to confirm.'}</small>`}</span></div>`}
         </div>`}
       </div>
       <div class="ag-bottom">
         ${error&&html`<p role="alert" class="form-error">${error} <button class="btn sm" onClick=${()=>refresh()}>Retry</button></p>`}
-        ${noModel&&html`<button class="ag-setup" onClick=${()=>setModal('model')}>
-          ${icon('sparkle',18)}<span><b>Connect OpenAI or Claude</b><small>Book summaries, web search and the browser work now.</small></span>${icon('right',16)}</button>`}
+        ${noModel && computers.length>0 && html`<button class="ag-setup" onClick=${()=>prepare(computers[0][0],draft)}>
+          ${icon('desktop',18)}<span><b>Use ${computers[0][2]}</b><small>Choose a computer below to review and send a task.</small></span>${icon('right',16)}</button>`}
+        ${noModel && !computers.length && html`<button class="ag-setup" onClick=${()=>setModal(ctx.accountant?'model':setup || 'model')}>
+          ${icon('sparkle',18)}<span><b>${ctx.accountant?'Connect OpenAI or Claude':setup?'Connect a computer':'Ask your accountant to enable chat'}</b>
+          <small>Book summaries, web search and the browser work now.</small></span>${icon('right',16)}</button>`}
         <form class="ag-compose" onSubmit=${e=>{e.preventDefault();send();}}>
           <textarea disabled=${busy} aria-label="Message" placeholder=${prompt} rows="2" value=${draft} ref=${input} maxlength=${mode==='search'?500:mode==='page'?4096:8000}
             onInput=${e=>setDraft(e.target.value)}
             onKeyDown=${e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}}}></textarea>
-          <div class="ag-row ag-compose-bar">
-            ${[['chat','sparkle','Chat'],['search','globe','Search'],['page','desktop','Browser']].map(([id,symbol,label])=>html`<button type="button" aria-pressed=${mode===id} onClick=${()=>setTool(id)}>
+          <div class=${'ag-row ag-compose-bar'+(computers.length?' has-computers':'')}>
+            ${modes.map(([id,symbol,label])=>html`<button key=${id} type="button" disabled=${busy} aria-pressed=${mode===id} onClick=${()=>setTool(id)}>
               ${icon(symbol,15)}${label}</button>`)}
             <span class="spacer"/>
-            ${job?html`<button type="button" class="ag-send" aria-label="Stop" disabled=${busy} onClick=${()=>action(()=>post('/stop',{thread}))}>${icon('stop',20)}</button>`:
-              html`<button type="submit" class="ag-send" aria-label=${noModel?'Connect a provider':mode==='page'?'Open page':mode==='search'?'Run search':'Send message'}
-                disabled=${busy||!draft.trim()||(mode==='chat'&&data.remaining===0)}>${icon('send',21)}</button>`}
+            ${job?html`<button type="button" class="ag-send" aria-label=${stopLabel} disabled=${busy} onClick=${stop}>${icon('stop',20)}</button>`:
+              html`<button type="submit" class="ag-send" aria-label=${noModel?'Connect a provider':mode==='page'?'Open page':mode==='search'?'Run search':remote?'Review '+(mode==='grok'?'Grok Bot':'Hermes')+' task':'Send message'}
+                disabled=${busy||!draft.trim()||(mode==='chat'&&data.remaining===0)||(remote&&!recipient)}>${icon('send',21)}</button>`}
           </div>
         </form>
         <div class="ag-disclosure">${mode==='page'?(data.cloud?'Opens in Browserbase. Use public addresses only.':'Reads a public page. Drafts stay here until you close the page.'):
           mode==='search'?'Only this query goes to Exa Search. Leave out personal information.':
+          remote?(recipient?html`<span>Only this task goes to <bdi>${recipient.name}</bdi>. Keep private details out. Review actions in ${service(mode)}.</span>`:
+            'This computer is unavailable. Choose another tool or reconnect in Agent settings.'):
           html`${model&&html`<button onClick=${()=>setModal('model')}>${providerNames[model.provider]} · ${model.model} ${icon('down',11)}</button>`}
             ${model&&html`<span>${books?'Recent chat and requested book data go to the model.':'Recent chat goes to the model.'} </span>`}
             ${data.remaining!=null?data.remaining+' left today · ':''}Leave out passwords and tax IDs.`}</div>
@@ -271,6 +323,23 @@ export function Agents({ctx}) {
         <button class="ag-mini ag-right-toggle" aria-label="Close details" onClick=${()=>setPanel('')}>${icon('x')}</button>
       </div>
       ${tab==='activity'?html`
+        <${Routines} key=${agent.id} data=${data} agent=${agent} post=${post} goThread=${goThread}/>
+        ${(computers.length>0 || setup) && html`<div class="ag-section">Computers</div>`}
+        ${computers.length>0 && html`<div class="ag-computers">${computers.map(([id,symbol,label])=>html`<div key=${id} class="ag-row">
+            <button class="ag-computer" disabled=${busy||!!job} title=${'Prepare a task for '+data[id].name}
+              onClick=${()=>{setPanel('');setTool(id);}}>
+              <span class="ag-screen">${icon(symbol,18)}</span>
+              <span class="grow"><b>${label}</b><small class="ellipsis"><bdi>${data[id].name}</bdi></small></span>
+            </button>
+            <button class="ag-mini" aria-label=${label+' settings'} title=${label+' settings'} onClick=${()=>setModal(id)}>${icon('gear',15)}</button>
+          </div>`)}</div>`}
+        ${setup && (computers.length===0 ? html`
+          <button class="ag-machine" onClick=${()=>setModal(setup)}>
+            <span class="ag-screen">${icon(testing?'clock':'plug',18)}</span>
+            <span class="grow"><b>Connect a computer</b><small>${testing?'Grok Bot test pending':available.map(([, ,label])=>label).join(' or ')}</small></span>
+            ${icon('right',15)}
+          </button>` : html`<button class="ag-link" onClick=${()=>setModal(setup)}>
+            ${icon(testing?'clock':'plus',14)}${testing?'Grok Bot test pending':'Add computer'}</button>`)}
         <div class="ag-section">Browser</div>
         ${data.browser?html`<button class="ag-machine" onClick=${showPage}>
           <span class="ag-screen">${icon('desktop',19)}</span><span class="grow"><b class="ellipsis">${data.browser.title}</b><small>${data.browser.takenOver?'You have control':data.browser.draft.length?'Draft ready':'View page'}</small></span>${icon('right',15)}</button>`:
@@ -278,11 +347,11 @@ export function Agents({ctx}) {
           <span class="ag-screen">${icon('desktop',19)}</span><span class="grow"><b>Open a website</b><small>${data.cloud?'Cloud browser':'Public page reader'}</small></span>${icon('right',15)}</button>`}
         <button class="ag-link" onClick=${()=>setModal('browser')}>${data.cloud?'Browser settings':'Connect a cloud browser'}</button>
         <div class="ag-section">Tools for this chat</div>
-        <button class="ag-switch" role="switch" disabled=${!!job||busy} aria-checked=${books} onClick=${()=>setBooks(!books)}>${icon('book')}<span class="grow">Read my books</span><i/></button>
-        ${data.connections.length>0&&html`<button class="ag-switch" role="switch" disabled=${!!job||busy} aria-checked=${connectors} onClick=${()=>setConnectors(!connectors)}>
+        <button class="ag-switch" role="switch" disabled=${!!job||busy||remote} aria-checked=${!remote&&books} onClick=${()=>setBooks(!books)}>${icon('book')}<span class="grow">Read my books</span><i/></button>
+        ${data.connections.length>0&&html`<button class="ag-switch" role="switch" disabled=${!!job||busy||remote} aria-checked=${!remote&&connectors} onClick=${()=>setConnectors(!connectors)}>
           ${icon('plug')}<span class="grow">Use connectors (${data.connections.length})</span><i/></button>`}
         <button class="ag-switch" onClick=${()=>setModal('connections')}>${icon(data.connections.length?'gear':'plus')}<span class="grow">${data.connections.length?'Manage connectors':'Add connector'}</span>${icon('right',14)}</button>
-        <p class="ag-note">${books?'The model can read reports and transactions. ':''}You approve each external action the agent proposes.</p>
+        <p class="ag-note">${remote?'This computer uses its own connections. Review permissions and approvals in '+service(mode)+'.':(books?'The model can read reports and transactions. ':'')+'You approve each external action the agent proposes.'}</p>
         <div class="ag-section">This conversation</div>
         ${job&&html`<p class="ag-event">${icon('clock',14)} ${job.label}</p>`}
         ${events.map(ev=>html`<div class="ag-event">${icon('check',14)}<div>${ev.label}<small>${clock(ev.at)}</small></div></div>`)}
@@ -297,7 +366,7 @@ export function Agents({ctx}) {
       `}
     </aside>
     ${modal==='new'&&html`<${CreateAgent} post=${post} select=${select} onClose=${()=>setModal('')}/>`}
-    ${['model','connections','browser'].includes(modal)&&html`<${AgentSettings} ctx=${ctx} data=${data} post=${post} refresh=${()=>refresh()} initial=${modal} onClose=${()=>setModal('')}/>`}
+    ${['model','connections','browser','grok','hermes'].includes(modal)&&html`<${AgentSettings} ctx=${ctx} data=${data} post=${post} refresh=${()=>refresh()} initial=${modal} onClose=${()=>setModal('')}/>`}
     ${modal==='page'&&html`<${BrowserPanel} data=${data} thread=${thread} post=${post} onClose=${()=>setModal('')} openLink=${url=>prepare('page',url)}/>`}
   </section>`;
 }

@@ -104,7 +104,7 @@ function App({ user, logout }) {
   const biz = businesses?.find((b) => b.id === bid);
   const grants = user.grants?.find(g => g.business_id === bid)?.permissions || [];
   const can = permission => accountant || grants.includes(permission);
-  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'agents' ? accountant || (can('use_agents') && user.ai?.model) : name === 'client-ai' ? !accountant : accountant || !['settings', 'access'].includes(name));
+  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'agents' ? accountant || (can('use_agents') && (user.ai?.model || can('use_grok') || can('use_hermes'))) : name === 'client-ai' ? !accountant : accountant || !['settings', 'access'].includes(name));
   const page = allowed(route.page) ? route.page : 'home';
 
   // A link can point at a business created in another tab: refresh the list once before giving up on it.

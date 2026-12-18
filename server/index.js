@@ -151,7 +151,9 @@ async function api(req, res, url) {
   const upload = route.method === 'POST' && ['/api/b/:bid/documents', '/api/b/:bid/files'].includes(route.path);
   let body = {};
   if (['POST', 'PUT', 'PATCH'].includes(route.method) && !upload) {
-    body = await readJson(req, route.path.startsWith('/api/auth/') ? 4096 : 1024 * 1024);
+    const callback = route.path === '/api/agents/grok/result';
+    if (callback && !/^[\w-]{43}$/.test(req.headers['x-mfb-result'] || '')) bad('No active return ticket.',404);
+    body = await readJson(req, callback ? 65536 : route.path.startsWith('/api/auth/') ? 4096 : 1024 * 1024);
     c.reauthorize();
   }
   c.json = async () => body;
@@ -199,7 +201,7 @@ const theBusiness = (id) => get('SELECT * FROM businesses WHERE id=?', Number(id
 registerAuth(on);
 registerAiProviders(on, {requireClientAccount});
 registerClientChat({on, onB, today});
-registerAgents({onB, today, readBooks: async (context, path, {query = {}} = {}) => {
+const agentScheduler = registerAgents({on, onB, today, readBooks: async (context, path, {query = {}} = {}) => {
   // Reuse the same GET handlers and per-request authorization as the signed-in user.
   const url = new URL('/api/b/' + context.bid + path, 'http://localhost');
   if (url.pathname !== '/api/b/' + context.bid + path) bad('Invalid tool path.');
@@ -846,9 +848,13 @@ const server = createServer(async (req, res) => {
   }
 });
 
-function shutdown(reason) {
+let stopping = false;
+async function shutdown(reason) {
+  if (stopping) return;
+  stopping = true;
   console.log(`Stopping Nexgen_accounting (${reason}).`);
   server.close();
+  await Promise.race([agentScheduler.stop(), new Promise(resolve=>setTimeout(resolve,2000))]);
   try { if (dirty) createBackup('auto'); } catch (e) { console.error('Backup on exit failed:', e.message); }
   closeDb();
   process.exit(0);
@@ -865,6 +871,7 @@ server.on('error', (e) => {
 });
 
 server.listen(PORT, HOST, () => {
+  agentScheduler.start();
   // Housekeeping that should never block the app from starting.
   try {
     refreshPayees();

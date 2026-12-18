@@ -29,7 +29,7 @@ const BOOKKEEPING_PERMISSIONS = [
   'upload_documents', 'delete_documents', 'edit_transactions', 'manage_categories',
   'manage_rules', 'manage_payees', 'manage_accounts', 'manage_journal',
 ];
-export const PERMISSIONS = [...BOOKKEEPING_PERMISSIONS, 'organize_documents', 'upload_files', 'use_agents'];
+export const PERMISSIONS = [...BOOKKEEPING_PERMISSIONS, 'organize_documents', 'upload_files', 'use_agents', 'use_grok', 'use_hermes'];
 
 // Only a grant with every previous privilege represented full access. Apply once so
 // an accountant can subsequently remove either new privilege without it coming back.
@@ -346,6 +346,8 @@ export function requirePermission(user, bid, permission) {
 const publicRoutes = new Set(['/api/auth/login','/api/auth/logout','/api/auth/session']);
 export function authorize(user, route, params) {
   if (publicRoutes.has(route.path)) return;
+  // This one endpoint is authenticated by a single-use callback ticket.
+  if (route.method === 'POST' && route.path === '/api/agents/grok/result') return;
   if (!user) refuse(401, 'Please sign in.');
   if (route.path === '/api/auth/password') return;
   if (user.mustChangePassword) refuse(403, 'Set your permanent password before opening the workspace.');
@@ -357,7 +359,7 @@ export function authorize(user, route, params) {
     requirePermission(user, bid);
     if (path === '/agents' || path.startsWith('/agents/')) {
       requirePermission(user, bid, 'use_agents');
-      if (!user.ai?.model) refuse(403, 'Ask your accountant to choose an AI model for this login.');
+      if (!user.ai?.model && !hasPermission(user,bid,'use_grok') && !hasPermission(user,bid,'use_hermes')) refuse(403, 'Ask your accountant to choose an AI model or enable a remote computer.');
       return;
     }
     if ((path === '/client-ai' && route.method === 'GET') || (path === '/client-ai/messages' && route.method === 'POST')) return;
@@ -366,6 +368,18 @@ export function authorize(user, route, params) {
     if (permission) return requirePermission(user, bid, permission);
   }
   refuse(403, 'Accountant access is required.');
+}
+
+// Background work has no session cookie. Resolve the original principal on
+// every privileged step, including after a grant change or a books restore.
+export function routineUser(uid, bid, tenant) {
+  const row = usersById(uid);
+  if (!row?.active || !row.password_hash || row.must_change_password) refuse(403, 'Login unavailable. Check client access.');
+  const business = get('SELECT * FROM businesses WHERE id=? AND tenant_key=?', bid, tenant);
+  if (!business) refuse(404, 'Business unavailable.');
+  const user = publicUser(row,true);
+  authorize(user, {method:'GET',path:'/api/b/:bid/agents'}, {bid});
+  return {user,business};
 }
 
 export function forgetBusiness(key) {

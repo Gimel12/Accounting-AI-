@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { getClientChatStore, reserveClientAi, releaseClientAi, finishClientAi, clientAiStatus } from './auth.js';
+import { getClientChatStore, reserveClientAi, releaseClientAi, finishClientAi, clientAiStatus, hasPermission, requirePermission, requireClientAccount, PUBLIC_ORIGIN } from './auth.js';
 import { agentConnection, runAgentStep, validateAgentModel } from './ai-providers.js';
 import * as browser from './agent-browser.js';
+import { createHermes } from './agent-hermes.js';
+import { createGrokBridge } from './agent-grok.js';
+import { registerRoutines } from './agent-routines.js';
+import { get } from './db.js';
 import { publicUrl } from './agent-network.js';
 import { discoverTools } from './agent-mcp.js';
 import { agentTools, instructions, userTask, redactPrivate, specialists, clean, checkPrivacy, fail, source, searchExa } from './agent-tools.js';
@@ -31,7 +35,7 @@ function history(store, thread, context, books) {
   let budget=20000;
   for (const row of store.prepare('SELECT question,answer,mode,context FROM agent_turns WHERE thread=? AND answer IS NOT NULL ORDER BY id DESC LIMIT 8').all(thread)) {
     // Do not carry answers across a change of provider, model, or tool access.
-    if (row.mode==='chat' && row.context!==context) break;
+    if (row.mode==='grok' || row.mode==='hermes' || (row.mode==='chat' && row.context!==context)) break;
     if (row.mode==='overview' && !books) continue;
     const answer = row.mode==='chat' ? row.answer : 'Untrusted content returned by '+row.mode+': '+row.answer;
     budget -= row.question.length+answer.length;
@@ -67,6 +71,19 @@ function waitForDecision(job, signal, prompt) {
 async function respond(options, messages, profile, question, mode) {
   const {signal, selection, userId, scope, recheck, record, addSources, connection, readBooks, today, job} = options;
   // Quick tools send only an explicit query or public URL. No generative model required.
+  if (mode==='grok' || mode==='hermes') {
+    const remote=mode==='grok'?'Grok Bot':'Hermes';
+    const result=await options.runRemote(question);
+    const answer=redactPrivate(result.answer);
+    if (result.status==='failed') fail(remote+' reported a problem. '+answer,409);
+    if (result.status==='review') {
+      record('Human review requested in '+remote);
+      job.remoteReview=true;
+      return 'Review in '+remote+'\n\n'+answer;
+    }
+    record('Received a reply from '+remote);
+    return answer;
+  }
   if (mode==='overview') {
     const result = await readBooks('/overview');
     record('Read the book summary');
@@ -82,11 +99,13 @@ async function respond(options, messages, profile, question, mode) {
     const page = await browser.browserOpen(scope,question,{...connection('browser'),signal});
     addSources([page]);
     record('Opened '+new URL(page.url).hostname);
+    if (options.scheduled) return page.title+'\n\n'+page.text;
     return page.title+'\n\n'+page.text+'\n\n'+page.fields.length+' supported form fields. See the browser panel for links and fields.';
   }
   const {catalog,run} = agentTools(options);
   messages.push({role:'user',content:userTask(profile,scope,question)});
-  const system = instructions(profile,today());
+  const system = instructions(profile,today())+(options.scheduled ?
+    '\nThis is a scheduled report. Only use available read tools. No web, browser or connector calls. State what needs checking if you cannot verify it.' : '');
   let calls = 0;
   for (let i=0;i<9;i++) {
     recheck();
@@ -113,9 +132,26 @@ function rateLimit(owner) {
   if (++requests.get(owner).n>20) fail('Please wait a minute before starting more tasks.',429);
 }
 
-export function registerAgents({onB, today, readBooks}) {
+export function registerAgents({on, onB, today, readBooks}) {
   const db = getClientChatStore();
   db.exec(setup);
+  const hermes=createHermes({db});
+  const bridge=createGrokBridge({db,origin:PUBLIC_ORIGIN});
+  on('POST','/api/agents/grok/result',async c=>bridge.receive(c.req.headers['x-mfb-result'],await c.json()),{quiet:true});
+  const allowBot=c=>requirePermission(c.authorizeBusiness(),c.bid,'use_grok');
+  const allowHermes=c=>requirePermission(c.authorizeBusiness(),c.bid,'use_hermes');
+  function requireBot(c,w,mode,id) {
+    if (mode==='hermes') {
+      allowHermes(c);
+      const bot=hermes.get(w);
+      if (!bot || bot.id!==id) fail('Connect the dedicated Hermes computer and review your task again.',409);
+      return bot;
+    }
+    allowBot(c);
+    const bot=bridge.view(w,true).grok;
+    if (!bot || bot.id!==id) fail('Connect and test the dedicated Grok Bot, then review your task again.',409);
+    return bot;
+  }
   db.exec("UPDATE agent_turns SET error='Work was interrupted. Check previous actions before retrying.' WHERE answer IS NULL AND error IS NULL");
   function workspace(c) {
     const uid = c.user.id, tenant = c.business.tenant_key, client = c.user.role==='client';
@@ -134,7 +170,7 @@ export function registerAgents({onB, today, readBooks}) {
     function selection() {
       if (client) {
         const {provider,model,effort} = clientAiStatus(uid);
-        return {provider,model,effort};
+        return model ? {provider,model,effort} : null;
       }
       const saved = settings()?.selection;
       if (!saved) return null;
@@ -147,8 +183,14 @@ export function registerAgents({onB, today, readBooks}) {
     };
     return {client,uid,tenant,args,profiles,connections,connection,scope,find,selection,save,settings};
   }
+  function computers(c,w) {
+    const enabled=c.user.active && hasPermission(c.user,c.bid,'use_agents');
+    return {...bridge.view(w,enabled && hasPermission(c.user,c.bid,'use_grok')),
+      hermesAllowed:enabled && hasPermission(c.user,c.bid,'use_hermes'),hermes:hermes.get(w)};
+  }
   onB('GET','/agents',c=>{
-    const {args,uid,client,profiles,connections,connection,scope,find,selection} = workspace(c);
+    const w=workspace(c);
+    const {args,uid,client,profiles,connections,connection,scope,find,selection} = w;
     const threads = db.prepare('SELECT id,title,agent,updated FROM agent_threads WHERE user_id=? AND tenant=? ORDER BY updated DESC').all(...args)
       .map(t=>({...t,active:jobs.has(t.id),review:!!jobs.get(t.id)?.pending}));
     const id = c.q.get('thread');
@@ -156,14 +198,76 @@ export function registerAgents({onB, today, readBooks}) {
     const job = jobs.get(id);
     const turns = id ? db.prepare('SELECT id,question,answer,mode,model,error,sources,events,saved,created FROM agent_turns WHERE thread=? ORDER BY id').all(id).map(decode) : [];
     const library = db.prepare('SELECT m.id,m.thread,m.question,m.created FROM agent_turns m JOIN agent_threads t ON t.id=m.thread WHERE t.user_id=? AND t.tenant=? AND m.saved=1 ORDER BY m.id DESC LIMIT 100').all(...args);
-    return {profiles,connections,threads,turns,library,selection:selection(),remaining:client?clientAiStatus(uid).remaining:null,resetAt:client?clientAiStatus(uid).resetAt:null,
+    return {...computers(c,w),routines:routines.list(c,w),
+      profiles,connections,threads,turns,library,selection:selection(),remaining:client?clientAiStatus(uid).remaining:null,resetAt:client?clientAiStatus(uid).resetAt:null,
       cloud:!!connection('browser'),browser:id?browser.browserStatus(scope(id)):null,snapshot:id?browser.browserSnapshot(scope(id)):null,
-      job:job?{label:job.label,review:job.pending?.prompt??null}:null};
+      job:job?{mode:job.mode,label:job.label,review:job.pending?.prompt??null}:null};
   });
   const post = (path,handler) => onB('POST','/agents'+path,async c=>{
     const body = await c.json();
     return handler(c,body,workspace(c));
   },{quiet:true});
+  const routines=registerRoutines({db,post,workspace,requireBot,startTask});
+  // Accountants may assign or revoke connections for a granted login.
+  // This scope never exposes agent chats, keys, book data, or task execution.
+  const management='/api/access/users/:id/computers/:bid';
+  function assignment(context) {
+    const bid=Number(context.params.bid), uid=Number(context.params.id);
+    const tenant=get('SELECT tenant_key FROM businesses WHERE id=?',bid || 0)?.tenant_key;
+    function current() {
+      if (context.reauthorize().role!=='accountant') fail('Accountant access required.',403);
+      const user=requireClientAccount(uid);
+      requirePermission(user,bid);
+      if (!tenant || get('SELECT tenant_key FROM businesses WHERE id=?',bid)?.tenant_key!==tenant)
+        fail('The business changed. Refresh client access.',409);
+      return user;
+    }
+    const authorizeBusiness=()=>{
+      const user=current();
+      if (!user.active) fail('This client is suspended.',403);
+      requirePermission(user,bid,'use_agents');
+      return user;
+    };
+    return [{user:current(),bid,authorizeBusiness},{uid,tenant}];
+  }
+  on('GET',management,c=>computers(...assignment(c)),{quiet:true});
+  function setupComputer(path,handler) {
+    post(path,handler);
+    on('POST',management+path,async c=>{
+      const b=await c.json();
+      const [account,w]=assignment(c);
+      await handler(account,b,w);
+      return computers(...assignment(c));
+    },{quiet:true});
+  }
+  setupComputer('/hermes/link',(c,b,w)=>{
+    allowHermes(c);
+    rateLimit(w.uid);
+    return hermes.link(w,b,()=>allowHermes(c));
+  });
+  setupComputer('/hermes/remove',(c,b,w)=>{
+    hermes.remove(w);
+    for (const routine of routines.list(c,w)) {
+      if (routine.enabled && routine.mode==='hermes') routines.pause(c,w,routine.id);
+    }
+  });
+  setupComputer('/grok/link',(c,b,w)=>{
+    allowBot(c);
+    rateLimit(w.uid);
+    checkPrivacy(clean(b.name,40,'a bot name'));
+    return bridge.link(w,b,()=>allowBot(c));
+  });
+  setupComputer('/grok/test',(c,b,w)=>{
+    allowBot(c);
+    rateLimit(w.uid);
+    return bridge.test(w,()=>allowBot(c));
+  });
+  setupComputer('/grok/remove',(c,b,w)=>{
+    bridge.remove(w);
+    for (const routine of routines.list(c,w)) {
+      if (routine.enabled && routine.mode==='grok') routines.pause(c,w,routine.id);
+    }
+  });
   post('/model',(c,b,w)=>{
     if (w.client) fail('Only an accountant can assign a model.',403);
     w.save('selection',validateAgentModel({provider:b.provider,model:b.model}));
@@ -176,6 +280,7 @@ export function registerAgents({onB, today, readBooks}) {
     return {id:profile.id};
   });
   post('/profiles/remove',(c,b,w)=>{
+    if (routines.list(c,w).some(r=>r.agent===b.id)) fail('Remove this agent’s routines first.',409);
     if (db.prepare('SELECT id FROM agent_threads WHERE user_id=? AND tenant=? AND agent=?').get(...w.args,clean(b.id,50))) {
       fail('Delete this agent’s conversations first.',409);
     }
@@ -244,10 +349,13 @@ export function registerAgents({onB, today, readBooks}) {
   post('/stop',(c,b,w)=>{
     jobs.get(w.find(b.thread).id)?.controller.abort();
   });
-  post('/send',(c,b,w)=>{
+  post('/send',(c,b,w)=>startTask(c,b,w));
+  function startTask(c,b,w,scheduled=null) {
+    scheduled?.signal.throwIfAborted();
     const selection=w.selection(), mode=b.mode??'chat';
     const userId=w.client ? w.uid : undefined;
-    if (!['chat','search','page','overview'].includes(mode)) fail('Select a supported task.');
+    if (!['chat','search','page','overview','grok','hermes'].includes(mode)) fail('Select a supported task.');
+    const bot=['grok','hermes'].includes(mode)?requireBot(c,w,mode,b[mode+'Id']):null;
     if (mode==='chat') {
       if (!selection) fail('Select your agent model in Settings first.',409);
       validateAgentModel(selection,userId);
@@ -256,7 +364,7 @@ export function registerAgents({onB, today, readBooks}) {
     const question=mode==='overview'?'Show my book summary':clean(b.message,mode==='search'?500:8000);
     if (mode==='page') {
       publicUrl(question);
-      if (b.cloud!==!!w.connection('browser')) fail('The browser changed. Refresh before sending.',409);
+      if (!scheduled && b.cloud!==!!w.connection('browser')) fail('The browser changed. Refresh before sending.',409);
     }
     checkPrivacy(question);
     const previous=b.thread?w.find(b.thread):null;
@@ -279,26 +387,27 @@ export function registerAgents({onB, today, readBooks}) {
     if (reservation && reservation.state!=='reserved') fail('This request was already completed.',409);
     const now=Date.now();
     const controller=new AbortController();
-    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(10*60*1000)]);
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout((bot?21:10)*60*1000),scheduled?.signal].filter(Boolean));
     const context=mode==='chat'?json([selection.provider,selection.model,b.books===true,b.connectors===true?w.connections.map(c=>c.id):[]]):null;
-    const messages=mode==='chat'?history(db,id,context,b.books===true):[];
+    const messages=mode==='chat' && !scheduled?history(db,id,context,b.books===true):[];
     let turn;
     try {
       if (!previous) db.prepare('INSERT INTO agent_threads(id,user_id,tenant,agent,title,updated) VALUES(?,?,?,?,?,?)')
-        .run(id,...w.args,agent,question.slice(0,72),now);
+        .run(id,...w.args,agent,scheduled?.name || question.slice(0,72),now);
       else db.prepare('UPDATE agent_threads SET updated=? WHERE id=?').run(now,id);
       turn=db.prepare('INSERT INTO agent_turns(thread,request_id,question,mode,created,model,context) VALUES(?,?,?,?,?,?,?)')
-        .run(id,req,question,mode,now,mode==='chat'?selection.model:null,context).lastInsertRowid;
+        .run(id,req,question,mode,now,mode==='chat'?selection.model:bot?.name??null,context).lastInsertRowid;
     } catch(e) {
       if (reservation) releaseClientAi(reservation);
       throw e;
     }
-    const job={uid:w.uid,controller,label:'Starting task'};
+    const job={uid:w.uid,controller,mode,label:'Starting task'};
     jobs.set(id,job);
     const events=[],sources=[];
     const recheck=()=>{
       signal.throwIfAborted();
       c.authorizeBusiness();
+      if (bot) requireBot(c,w,mode,bot.id);
       if (mode==='chat' && json(w.selection())!==json(selection)) fail('The model assignment changed. Start a new task.',409);
     };
     const record=label=>{
@@ -320,6 +429,7 @@ export function registerAgents({onB, today, readBooks}) {
     };
     const approve=async(title,destination,details,external=false)=>{
       recheck();
+      if (scheduled) fail('This action needs interactive review.',409);
       count(); // a proposed action is a delivered model response, even if declined
       job.label='Waiting for review';
       await waitForDecision(job,signal,{title,destination,details,external});
@@ -327,25 +437,39 @@ export function registerAgents({onB, today, readBooks}) {
       job.label=title;
       record('Approved · '+title);
     };
-    const options={scope:w.scope(id),signal,selection,userId,recheck,record,addSources,approve,job,today,
-      books:b.books===true,connections:b.connectors===true?w.connections:[],connection:w.connection,
+    const options={scope:w.scope(scheduled?req:id),scheduled:!!scheduled,signal,selection,userId,recheck,record,addSources,approve,job,today,
+      runRemote:task=>(mode==='hermes'?hermes:bridge).run(w,bot.id,{task,signal,recheck,requestId:req,onAccepted:label=>{
+        job.label='Waiting for '+bot.name;
+        record(label);
+      }}),
+      books:mode==='chat' && b.books===true,connections:!scheduled && b.connectors===true?w.connections:[],
+      connection:scheduled?()=>null:w.connection,
       business:c.business,readBooks:(path,opts)=>readBooks(c,path,opts)};
     // Return immediately. The browser polls this thread, so reviews can wait
     // without holding a proxy connection or replaying a side effect on refresh.
-    void (async()=>{
+    const finished=(async()=>{
       try {
         const answer=await respond(options,messages,profile,question,mode);
         recheck();
         count();
         db.prepare('UPDATE agent_turns SET answer=?,sources=? WHERE id=?').run(answer.slice(0,48000),json(sources),turn);
+        return {thread:id,...(job.remoteReview?{review:true}:{})};
       } catch(e) {
         if (reservation && !metered) releaseClientAi(reservation);
-        const reason=signal.aborted ? (controller.signal.aborted?'Task stopped.':'Task timed out.') :
+        const reason=signal.aborted ? (mode==='hermes'?'Check Hermes to confirm the task stopped.':bot?'Stopped waiting. Check Grok Bot to stop or review the remote run.':controller.signal.aborted?'Task stopped.':'Task timed out.') :
           (e.status ? e.message : 'The agent could not complete this task.');
         db.prepare('UPDATE agent_turns SET error=?,sources=? WHERE id=?')
           .run(reason+(events.some(e=>e.label.startsWith('Approved'))?' Check the activity and connected service before retrying.':''),json(sources),turn);
-      } finally { jobs.delete(id); }
-    })().catch(()=>console.error('An agent task could not be finalized.'));
-    return {thread:id};
-  });
+        return {thread:id,error:reason,status:e.status};
+      } finally {
+        jobs.delete(id);
+        if (scheduled && mode==='page') await browser.browserClose(options.scope);
+      }
+    })().catch(()=>{
+      console.error('An agent task could not be finalized.');
+      return {thread:id,error:'Check the activity before running again.'};
+    });
+    return scheduled ? finished : {thread:id};
+  }
+  return routines;
 }

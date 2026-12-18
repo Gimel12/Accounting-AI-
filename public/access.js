@@ -1,9 +1,12 @@
 import { useCatalog, ClientAiFields, SharedProviders } from './ai-providers.js';
 import { ChatHistory } from './client-ai.js';
-import { html, useState, useEffect, api, Icon, Field, Modal, toast, go, confirmDialog, Popover } from './lib.js';
+import { ComputerSettings, useSettingsActions } from './agent-settings.js';
+import { html, useState, useEffect, useRef, api, Icon, Field, Modal, toast, go, confirmDialog, Popover } from './lib.js';
 
 const PERMISSIONS = [
-  ['use_agents', 'Use Agents', 'Allow web research, form preparation, private connectors and read-only book tools. Choose a model below under Client AI.'],
+  ['use_agents', 'Use Agents', 'Allow web research, form preparation, private connectors and read-only book tools. Choose a model under Client AI or enable a remote computer.'],
+  ['use_hermes', 'Hermes computer', 'Allow this client to connect a dedicated Hermes server for one-time and scheduled tasks. Remote tools and access depend on its configuration.'],
+  ['use_grok', 'Grok computer', 'With Use Agents, allow this client to connect a dedicated Grok login and send one-time or scheduled tasks. Grok controls its computer and permissions.'],
   ['upload_files', 'Upload supporting files', 'Save receipts, invoices and other files in the document library.'],
   ['organize_documents', 'Organize documents', 'Create folders, move or rename documents and folders, and remove empty folders.'],
   ['upload_documents', 'Import bank statements', 'Import PDF or CSV files and their transactions.'],
@@ -18,7 +21,10 @@ const PERMISSIONS = [
 
 function GrantEditor({ business, permissions, onChange }) {
   const assigned = permissions !== undefined;
-  const toggle = (id) => onChange(permissions.includes(id) ? permissions.filter(p => p !== id) : [...permissions, id]);
+  const toggle = id => {
+    if (permissions.includes(id)) onChange(permissions.filter(p => p !== id && !(id === 'use_agents' && ['use_grok','use_hermes'].includes(p))));
+    else onChange([...new Set([...permissions, id, ...(['use_grok','use_hermes'].includes(id) ? ['use_agents'] : [])])]);
+  };
   return html`<fieldset class=${'grant-card' + (assigned ? ' assigned' : '')}>
     <legend class="sr-only">${business.name} permissions</legend>
     <label class="grant-heading"><input type="checkbox" checked=${assigned} onChange=${e => onChange(e.target.checked ? [] : undefined)} />
@@ -96,6 +102,85 @@ function TemporaryCredentials({ info, link, close }) {
     <div class="modal-foot"><button class="btn" onClick=${copy}>${copied ? 'Copied' : 'Copy sign-in details'}</button><span class="spacer"></span><button class="btn primary" onClick=${close}>Done</button></div><//>`;
 }
 
+function ManageComputers({ ctx, client, onEdit, onClose }) {
+  const grants = new Map(client.grants.map(g => [g.business_id, g.permissions]));
+  const businesses = ctx.businesses.filter(b => grants.has(b.id));
+  const eligible = businesses.filter(b => {
+    const permissions = grants.get(b.id);
+    return permissions.includes('use_agents') && (permissions.includes('use_grok') || permissions.includes('use_hermes'));
+  });
+  const choices = eligible.length ? eligible : businesses;
+  const [bid, setBid] = useState(() => (choices.find(b => b.id === ctx.bid) || choices[0])?.id);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const version = useRef(0);
+  const business = businesses.find(b => b.id === bid);
+  const base = '/access/users/' + client.id + '/computers/' + bid;
+  // A late poll from another business or from before a change must never replace the selection.
+  const request = async (path = '', body) => {
+    const id = ++version.current;
+    try {
+      const next = await api(base + path, path ? { method: 'POST', body } : {});
+      if (id === version.current) { setData(next); setError(''); }
+    } catch (e) {
+      if (id !== version.current) return;
+      if (path) throw e;
+      setError(e.message);
+    }
+  };
+  const actions = useSettingsActions(request);
+  const { busy, pending, clear, notice } = actions;
+  const refresh = () => request();
+  useEffect(() => {
+    if (bid) refresh();
+    return () => { version.current++; };
+  }, [bid]);
+  useEffect(() => {
+    if (busy || error || data?.grokSetup?.status !== 'testing') return;
+    const id = version.current;
+    const timer = setTimeout(() => { if (!pending.current && version.current === id) refresh(); }, 3500);
+    return () => clearTimeout(timer);
+  }, [data, busy, error]);
+  const select = e => {
+    const next = Number(e.target.value);
+    if (pending.current || next === bid || !grants.has(next)) return;
+    version.current++; clear(); setData(null); setError(''); setBid(next);
+  };
+  const close = () => { if (!pending.current) onClose(); };
+  const allowed = data?.hermesAllowed || data?.grokAllowed;
+  const showSettings = allowed || data?.hermes || data?.grokSetup;
+  return html`<${Modal} title="Manage computers" onClose=${close}>
+    <div class="ags-panel ags-assignment">
+      <div class="ags-recipient">
+        <div><span class="field-label">Client login</span><bdi>${client.username}</bdi></div>
+        ${businesses.length > 0 && html`<${Field} label="Business">
+          <select data-autofocus value=${bid} onChange=${select} disabled=${busy}>
+            ${businesses.map(b => html`<option value=${b.id} key=${b.id}>${b.name}</option>`)}
+          </select>
+        <//>`}
+      </div>
+      <div class="modal-body ags-body" key=${bid}>
+        <div class="ags-stack">
+          ${error ? html`<div class="ags-row"><p class="form-error grow" role="alert">${error}</p>
+            <button class="btn" onClick=${() => { setError(''); refresh(); }}>Retry</button></div>`
+          : bid && !data ? html`<p role="status">Loading computers…</p>` : html`
+            ${!allowed && html`<div><h3>Set up access first</h3>
+              <p>${!bid ? 'Assign a business in Edit access. ' : !client.active ? 'This login is suspended. Restore sign-in in Edit access. ' : 'Open Edit access. '}Enable Use Agents and either Hermes computer or Grok computer for this business.</p>
+            </div>`}
+            ${allowed && html`<div class="ags-note"><${Icon} name="shield" size=${17}/><p>Assign a dedicated computer for <bdi>${business.name}</bdi>. Never use personal or shared credentials.</p></div>`}
+            ${showSettings && html`<${ComputerSettings} managed data=${data} actions=${actions} post=${request} refresh=${refresh}/>`}
+          `}
+        </div>
+      </div>
+      <div class="modal-foot ags-foot">
+        <button class="btn" disabled=${busy} onClick=${onEdit}>Edit access</button>
+        ${notice && html`<span class=${notice.error ? 'ags-error' : 'ags-success'} role=${notice.error ? 'alert' : 'status'}>${notice.message}</span>`}
+        <button class="btn primary" disabled=${busy} onClick=${close}>Done</button>
+      </div>
+    </div>
+  <//>`;
+}
+
 function loginStatus(client) {
   if (!client.active) return 'Suspended';
   if (!client.hasPassword) return 'Password cleared';
@@ -108,6 +193,7 @@ export function ClientAccess({ ctx, query }) {
   const [edit, setEdit] = useState(null);
   const [issued, setIssued] = useState(null);
   const [history, setHistory] = useState(null);
+  const [computers, setComputers] = useState(null);
   const [search, setSearch] = useState('');
   const [version, setVersion] = useState(0);
   const [tab, setTab] = useState(query?.get('tab') === 'providers' ? 'providers' : 'users');
@@ -159,11 +245,14 @@ export function ClientAccess({ ctx, query }) {
           <${Popover} width=${205} align="right" button=${html`<button class="btn sm" aria-label=${'Account actions for ' + c.username}>•••</button>`}>
             ${close=>html`<div class="menu"><button class="menu-item" onClick=${()=>{close();changePassword(c,false);}}>Issue temporary password</button>
               ${c.hasPassword && html`<button class="menu-item" onClick=${()=>{close();changePassword(c,true);}}>Clear password</button>`}
+              <button class="menu-item" onClick=${()=>{close();setComputers(c);}}>Manage computers</button>
               <button class="menu-item" onClick=${()=>{close();setHistory(c);}}>View AI history</button></div>`}
           <//></div></td></tr>`)}</tbody></table></div>${!visible.length && html`<p class="muted">No matching clients.</p>`}`
       : html`<div class="access-empty"><${Icon} name="users" size=${29} /><h3>No client logins yet</h3><p>Create a login, then select the businesses your client can access.</p></div>`}`}
     ${edit && html`<${EditClient} client=${edit.id ? edit : null} businesses=${ctx.businesses} onClose=${() => setEdit(null)} onSaved=${afterSave} />`}
     ${issued && html`<${TemporaryCredentials} info=${issued} link=${link} close=${()=>setIssued(null)} />`}
+    ${computers && html`<${ManageComputers} key=${computers.id} client=${computers} ctx=${ctx} onClose=${() => setComputers(null)}
+      onEdit=${() => { setComputers(null); setEdit(computers); }}/>`}
     ${history && html`<${ChatHistory} client=${history} close=${()=>setHistory(null)} />`}
   </section>`;
 }
