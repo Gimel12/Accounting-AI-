@@ -182,11 +182,10 @@ export function AssistantSettings({ userId }) {
 // ---------------------------------------------------------------------------
 // Markdown, reduced to what an answer about books needs
 // ---------------------------------------------------------------------------
-// Only links into the app itself are clickable. A web address the model writes is shown as plain
-// text: a reply shaped by something hostile in a bank description must not be able to send the
-// reader (and whatever the link carries) to another site with one click.
+// Only app links and URLs from server-supplied agent citations are clickable.
+// Never let a model invent an outbound link from a bank description.
 const APP_LINK = /^#\/b\/\d+\/[a-z]+(\?[^\s]*)?$/;
-function inline(text) {
+function inline(text, sources) {
   const out = []; let last = 0; let m;
   const re = /\*\*([^*\n]+?)\*\*|`([^`\n]+?)`|\[([^\]\n]+?)\]\(([^)\s]+?)\)|(?<![\w*])\*([^*\s][^*\n]*?)\*(?![\w*])/g;
   const clean = text.replace(/\\([$*_`~|#[\]()>.!-])/g, '$1');
@@ -194,7 +193,9 @@ function inline(text) {
     if (m.index > last) out.push(clean.slice(last, m.index));
     if (m[1] != null) out.push(html`<strong>${m[1]}</strong>`);
     else if (m[2] != null) out.push(html`<code>${m[2]}</code>`);
-    else if (m[3] != null) out.push(APP_LINK.test(m[4]) ? html`<a class="link" href=${m[4]}>${m[3]}</a>` : /^https?:\/\//i.test(m[4]) && m[4] !== m[3] ? `${m[3]} (${m[4]})` : m[3]);
+    else if (m[3] != null && sources?.some(s=>s.url===m[4]) && /^https:\/\//i.test(m[4])) {
+      out.push(html`<a class="link" target="_blank" rel="noopener noreferrer" href=${m[4]}>${new URL(m[4]).hostname}</a>`);
+    } else if (m[3] != null) out.push(APP_LINK.test(m[4]) ? html`<a class="link" href=${m[4]}>${m[3]}</a>` : /^https?:\/\//i.test(m[4]) && m[4] !== m[3] ? `${m[3]} (${m[4]})` : m[3]);
     else out.push(html`<em>${m[5]}</em>`);
     last = m.index + m[0].length;
   }
@@ -206,7 +207,8 @@ const isRule = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.tes
 const numeric = (s) => /^[-–(]?\s*\$?\s*[\d,]+(\.\d+)?\s*%?\)?$/.test(s) || s === '–' || s === '-' || s === '';
 const BULLET = /^(\s*)([-*•])\s+(.*)$/; const NUMBER = /^(\s*)(\d+)[.)]\s+(.*)$/;
 
-export function Markdown({ text }) {
+export function Markdown({ text, sources }) {
+  const span = value => inline(value, sources);
   const lines = String(text).replace(/\r/g, '').split('\n'); const out = [];
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
@@ -219,8 +221,8 @@ export function Markdown({ text }) {
       const head = cells(line); const rule = cells(lines[i + 1]); const rows = []; i += 2;
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
       const right = head.map((_, k) => /-:$/.test(rule[k] || '') || (rows.length > 0 && rows.every((r) => numeric((r[k] || '').replace(/\*\*/g, ''))) && rows.some((r) => (r[k] || '') !== '')));
-      out.push(html`<div class="ai-table"><table><thead><tr>${head.map((h, k) => html`<th class=${right[k] ? 'num' : ''}>${inline(h)}</th>`)}</tr></thead>
-        <tbody>${rows.map((r) => html`<tr>${head.map((_, k) => html`<td class=${right[k] ? 'num' : ''}>${inline(r[k] || '')}</td>`)}</tr>`)}</tbody></table></div>`);
+      out.push(html`<div class="ai-table"><table><thead><tr>${head.map((h, k) => html`<th class=${right[k] ? 'num' : ''}>${span(h)}</th>`)}</tr></thead>
+        <tbody>${rows.map((r) => html`<tr>${head.map((_, k) => html`<td class=${right[k] ? 'num' : ''}>${span(r[k] || '')}</td>`)}</tr>`)}</tbody></table></div>`);
     } else if (BULLET.test(line) || NUMBER.test(line)) {
       const ordered = NUMBER.test(line) && !BULLET.test(line); const items = [];
       while (i < lines.length && (BULLET.test(lines[i]) || NUMBER.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
@@ -228,14 +230,14 @@ export function Markdown({ text }) {
         if (m) items.push({ deep: m[1].length >= 2, text: m[3] }); else items[items.length - 1].text += ` ${lines[i].trim()}`;
         i++;
       }
-      const li = items.map((it) => html`<li class=${it.deep ? 'deep' : ''}>${inline(it.text)}</li>`);
+      const li = items.map((it) => html`<li class=${it.deep ? 'deep' : ''}>${span(it.text)}</li>`);
       out.push(ordered ? html`<ol>${li}</ol>` : html`<ul>${li}</ul>`);
-    } else if (/^\s*#{1,6}\s+/.test(line)) { out.push(html`<p class="ai-h">${inline(line.replace(/^\s*#{1,6}\s+/, ''))}</p>`); i++; }
+    } else if (/^\s*#{1,6}\s+/.test(line)) { out.push(html`<p class="ai-h">${span(line.replace(/^\s*#{1,6}\s+/, ''))}</p>`); i++; }
     else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out.push(html`<hr />`); i++; }
     else {
       const para = [];
       while (i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !BULLET.test(lines[i]) && !NUMBER.test(lines[i]) && !/^\s*#{1,6}\s+/.test(lines[i]) && !(lines[i].includes('|') && i + 1 < lines.length && isRule(lines[i + 1]) && lines[i + 1].includes('-'))) para.push(lines[i++]);
-      out.push(html`<p>${para.flatMap((l, k) => (k ? [html`<br />`, ...inline(l)] : inline(l)))}</p>`);
+      out.push(html`<p>${para.flatMap((l, k) => (k ? [html`<br />`, ...span(l)] : span(l)))}</p>`);
     }
   }
   return html`<div class="ai-md">${out}</div>`;

@@ -53,6 +53,30 @@ A successful reply counts once toward that client’s allowance across all their
 
 Client chat sends the question, recent conversation, and a read-only summary of the selected business to the assigned model. The summary includes bookkeeping totals, date coverage and review counts. Original files remain in the document library. For a hosted vLLM deployment, configure `NEXGEN_LOCAL_AI_URL`, `NEXGEN_LOCAL_AI_MODEL`, `NEXGEN_LOCAL_AI_RUNTIME`, `NEXGEN_LOCAL_AI_TEMPERATURE` and `NEXGEN_LOCAL_AI_MAX_TOKENS`, then refresh the local catalog under **AI providers**.
 
+## Agents
+
+Open **Agents** under Overview. Choose Bookkeeper, LLC formation, EIN assistant or Form helper. The plus button creates a private agent with custom instructions. Choose **New chat** to begin a separate conversation. Save an answer to the Library or download it as text. Each login has its own chats, agents, connectors and browser sessions for each business.
+
+### Start using chat
+
+1. As an accountant, open **Agents → Agent settings → Model**. Expand **OpenAI** or **Anthropic / Claude**, add an API key and choose **Verify and save key**. This checks access to the provider’s model list. It does not test every model or enable billing.
+2. Select a model that supports tools and web search and choose **Save model**. The model choice applies to your login for the selected business. The key is a shared practice credential. Provider usage may incur charges. A single chat request can involve multiple model and search calls.
+3. To enable a client, go to **Client access → Edit access**. Check **Use Agents** under the relevant business and assign a model and allowance under **Client AI**. For a dedicated key, use **Client-specific provider keys**. No existing client gains access automatically. AI requests share the client’s daily Client AI allowance. An answer or the first review request counts once, including when the user declines. Direct tools do not consume AI messages.
+
+### Try a task
+
+- Select **Bookkeeper → Show my book summary** for a direct report. With chat enabled, try “Find the recurring payments in my books for the last three months.” When **Read my books** is on, the model can query this business’s reports, transactions, payees, accounts and statement metadata. It cannot edit the books or read original files.
+- Select **EIN assistant → Open the official IRS guide** or **LLC formation → Find my state filing office**. Review the address, then use the arrow to open it. Choose **View page** to read text, browse links or prepare supported fields. The [IRS guide](https://www.irs.gov/businesses/small-businesses-self-employed/get-an-employer-identification-number) and [SBA state registration directory](https://www.sba.gov/counseling/launch-your-business/state-registration-lookup/) are starting points. Check the official requirements for your situation.
+- **Search** sends the entered public query directly to [Exa](https://exa.ai/mcp), which has rate limits. A chat agent’s proposed search requires approval and uses the assigned provider’s hosted search with the reviewed query in a separate request. The optional existing local provider uses Exa for search. No chat history or book tools accompany a search request.
+- **Browser** can read public HTTPS pages and draft answers without a key. This reader cannot run site scripts or send form entries. To use live fields, add a Browserbase key under **Agent settings → Browser**. Each approved address opens a fresh restricted cloud page. The agent may fill supported fields offline after review. **Take control** reconnects the page and ends the agent’s access. Verify every field. Complex scripts, login flows and redirects may need your own browser. Sessions and drafts expire after 15 minutes. Browserbase receives cloud page data and entries and can charge for usage.
+- Under **Agent settings → Connections**, add a trusted public HTTPS MCP server using Streamable HTTP with an optional bearer token. Enable **Use connectors** for the conversation. The model receives the available tool definitions. Review the destination, tool and exact arguments each time. Use narrowly scoped tokens. Calls can change the connected service. Check the service before retrying an interrupted action. Interactive OAuth, local processes and private network services are unsupported.
+
+### Data and review
+
+Chat sends your request, recent context, relevant open page information and requested tool results to the selected provider. Toggling tool access or changing models separates the prior model conversation. A new chat starts fresh. Leave out passwords, personal tax identifiers, signatures and payment information. Filters cover common formats only. Review consequential answers with a professional. Complete identity verification, filing, payment and final submission yourself on the official site.
+
+Chats, activity and saved answers remain in the host's access database, separate from the accounting backup. Delete a conversation to remove its saved answers and close its browser. Connector and browser credentials use the same encrypted credential store as AI providers. Keep that store and its master key protected separately. Agent runs and one-time approvals live in memory, time out after ten minutes and cannot resume after a restart. This release does not provide an unattended desktop or scheduled tasks. No Grokbot account is connected.
+
 ## Learn
 
 Open **Learn** in the sidebar for short, narrated client walkthroughs. The lessons cover first sign-in, importing a bank statement and checking an answer from Client AI. Each video includes English captions and a written walkthrough. You can share `/#/learn` with clients or use `/#/learn?lesson=upload` to point them directly to statement imports. The same tutorials are available from the welcome screen before a business is assigned.

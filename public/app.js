@@ -1,3 +1,4 @@
+import { Agents } from './agents.js';
 import { Learn } from './learn.js';
 import { ClientAi } from './client-ai.js';
 import { Documents } from './documents.js';
@@ -11,6 +12,7 @@ import { ProfitLoss, BalanceSheet, Insights } from './reports.js';
 import { Assistant, AssistantBoundary } from './assistant.js';
 
 const PAGES = {
+  agents: { title: 'Agents', comp: Agents },
   learn: { title: 'Learn', comp: Learn },
   'client-ai': { title: 'Client AI', comp: ClientAi },
   access: { title: 'Client access', comp: ClientAccess },
@@ -102,7 +104,7 @@ function App({ user, logout }) {
   const biz = businesses?.find((b) => b.id === bid);
   const grants = user.grants?.find(g => g.business_id === bid)?.permissions || [];
   const can = permission => accountant || grants.includes(permission);
-  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'client-ai' ? !accountant : accountant || !['settings', 'access'].includes(name));
+  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'agents' ? accountant || (can('use_agents') && user.ai?.model) : name === 'client-ai' ? !accountant : accountant || !['settings', 'access'].includes(name));
   const page = allowed(route.page) ? route.page : 'home';
 
   // A link can point at a business created in another tab: refresh the list once before giving up on it.
@@ -137,7 +139,7 @@ function App({ user, logout }) {
   const P = PAGES[page];
   const toggleNav = () => (matchMedia('(max-width: 760px)').matches ? setNavOpen(!navOpen) : setHidden(!hidden));
 
-  return html`<div class=${'app' + (hidden ? ' nav-hidden' : '') + (navOpen ? ' nav-open' : '') + (accountant && aiOpen ? ' ai-open' : '')}>
+  return html`<div class=${'app' + (hidden ? ' nav-hidden' : '') + (navOpen ? ' nav-open' : '') + (page !== 'agents' && accountant && aiOpen ? ' ai-open' : '')}>
     <a class="skip" href="#main">Skip to content</a>
     ${navOpen && html`<div class="scrim" onClick=${() => setNavOpen(false)} />`}
     <aside class="side no-print" aria-label="Navigation">
@@ -169,6 +171,7 @@ function App({ user, logout }) {
           </div>`}
         <//>`}
         <${NavItem} bid=${bid} page="home" current=${page} icon="home" label="Overview" />
+        ${allowed('agents') && html`<${NavItem} bid=${bid} page="agents" current=${page} icon="agents" label="Agents" />`}
         <${NavItem} bid=${bid} page="learn" current=${page} icon="learn" label="Learn" />
         <${NavItem} bid=${bid} page="review" current=${page} icon="inbox" label="Review" count=${biz.reviewCount} warn />
         ${!accountant && user.ai?.model && html`<${NavItem} bid=${bid} page="client-ai" current=${page} icon="sparkle" label="Client AI" />`}
@@ -199,12 +202,13 @@ function App({ user, logout }) {
       <header class="topbar no-print">
         <button class="iconbtn" onClick=${toggleNav} aria-label="Show or hide navigation"><${Icon} name="menu" /></button>
         <h1>${P.crumb ? html`<span class="crumb">${P.crumb}<${Icon} name="right" size=${12} /></span>` : ''}${P.title}</h1>
+        ${page==='agents' && html`<span class="ag-biz ellipsis">/　${biz.name}</span>`}
         <span class="spacer" />
         ${biz.closed_through && accountant ? html`<a class="badge lock" href=${href(bid, 'settings')} title="Transactions on or before this date are locked"><${Icon} name="lock" size=${12} />Closed through ${shortDate(biz.closed_through)}</a>` : ''}
       </header>
       <div class="content"><${ErrorBoundary} key=${`${bid}/${page}`}><${P.comp} ctx=${ctx} query=${route.query} key=${`${bid}/${page}`} /><//></div>
     </main>
-    ${accountant && html`<${AssistantBoundary} key=${`assistant/${bid}`}><${Assistant} ctx=${ctx} route=${{ page, query: route.query }} open=${aiOpen} setOpen=${setAiOpen} /><//>`}
+    ${page !== 'agents' && accountant && html`<${AssistantBoundary} key=${`assistant/${bid}`}><${Assistant} ctx=${ctx} route=${{ page, query: route.query }} open=${aiOpen} setOpen=${setAiOpen} /><//>`}
     ${modal === 'password' && html`<${PasswordModal} onClose=${() => setModal(null)} />`}
     ${modal === 'business' && html`<${BusinessModal} onClose=${() => setModal(null)} onSaved=${async (id) => { await loadBiz(); go(id, 'home'); }} />`}
     ${modal === 'account' && html`<${AccountModal} bid=${bid} onClose=${() => setModal(null)} onSaved=${reloadAll} />`}

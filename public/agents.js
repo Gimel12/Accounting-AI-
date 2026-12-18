@@ -1,0 +1,303 @@
+import { html, api, Icon, useState, useEffect, useRef, Field, Modal, confirmDialog, toast } from './lib.js';
+import { Markdown } from './assistant.js';
+import { AgentSettings } from './agent-settings.js';
+import { BrowserPanel } from './agent-page.js';
+import { providerNames } from './ai-providers.js';
+
+const IRS='https://www.irs.gov/businesses/small-businesses-self-employed/get-an-employer-identification-number';
+const SBA='https://www.sba.gov/counseling/launch-your-business/state-registration-lookup/';
+const agents=[
+  {id:'books',name:'Bookkeeper',about:'Income and expenses',color:'#087c6a',icon:'book',
+    heading:'How can I help with your books?',
+    ideas:[['chart','Show my book summary','overview'],['list','Which transactions still need review?'],['wallet','Find recurring payments in my books']]},
+  {id:'formation',name:'LLC formation',about:'State filings',color:'#7351cb',icon:'building',
+    heading:'Where are you forming your LLC?',
+    ideas:[['globe','Find my state filing office','page',SBA],['list','Help me prepare a filing checklist'],['search','Look up LLC registration fees','search','LLC filing fees in ']]},
+  {id:'ein',name:'EIN assistant',about:'IRS guidance',color:'#d85e26',icon:'shield',
+    heading:'Let’s prepare for your EIN.',
+    ideas:[['globe','Open the official IRS guide','page',IRS],['list','What should I gather before applying?'],['search','Find the IRS instructions','search','site:irs.gov EIN instructions for Form SS-4']]},
+  {id:'forms',name:'Form helper',about:'Online forms',color:'#2866bd',icon:'pencil',
+    heading:'Which form are you working on?',
+    ideas:[['desktop','Open a public form','page',''],['search','Find an official form','search',''],['file','Walk me through a form one field at a time']]},
+];
+const custom=p=>({...p,about:'Custom instructions',color:'#a73f73',icon:'sparkle',heading:'What should we work on?',
+  ideas:[['globe','Search the web','search',''],['desktop','Open a website','page',''],['chart','Show my book summary','overview']]});
+const clock=ms=>new Date(ms).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const requestId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+const icon=(name,size=16)=>html`<${Icon} name=${name} size=${size}/>`;
+const mark=(a,hero=false)=>html`<span class=${'ag-mark'+(hero?' big':'')} style=${{'--tone':a.color}}>
+  <svg viewBox="0 0 48 48" aria-hidden="true">
+    <path d="M6 13Q10 5 21 4L29 4Q41 5 44 18L45 26Q45 40 32 43L17 45Q4 44 3 31Z" fill="currentColor"/>
+    <path d="M6 14Q12 4 26 4L33 5L18 38Q13 44 5 37Q1 27 6 14" fill="white" opacity=".1"/>
+    <rect x="11" y="15" width="26" height="18" rx="8" fill="white" opacity=".98"/>
+    <path d="M19 22v4M29 22v4" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M22 10h4" stroke="white" stroke-width="2.5" opacity=".8" stroke-linecap="round"/>
+  </svg></span>`;
+
+function CreateAgent({post,onClose,select}) {
+  const [name,setName]=useState(''),[instructions,setInstructions]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const save=async e=>{
+    e.preventDefault();setBusy(true);
+    try { const result=await post('/profiles',{name,instructions}); select(result.id); onClose(); }
+    catch(e){setError(e.message);} finally {setBusy(false);}
+  };
+  return html`<${Modal} title="Create an agent" onClose=${onClose}><form onSubmit=${save}>
+    <div class="modal-body"><${Field} label="Name"><input required maxlength="40" placeholder="Monthly close" value=${name} onInput=${e=>setName(e.target.value)}/><//>
+      <${Field} label="What should this agent do?"><textarea rows="6" maxlength="2000" required placeholder="Check for missing statements and unusual expenses. Make a short checklist in Spanish." value=${instructions} onInput=${e=>setInstructions(e.target.value)}></textarea><//>
+      <p class="form-hint">Private to your login and this business. Leave out credentials and personal IDs.</p>
+      ${error&&html`<p class="form-error" role="alert">${error}</p>`}</div>
+    <div class="modal-foot"><span class="spacer"/><button type="button" class="btn" onClick=${onClose}>Cancel</button>
+      <button type="submit" class="btn primary" disabled=${busy||!name.trim()||!instructions.trim()}>Create agent</button></div>
+  </form><//>`;
+}
+
+function Review({review,decide,busy}) {
+  return html`<section class="ag-review" aria-label="Review action">
+    <strong>${icon('shield')} Review before continuing</strong>
+    <p>${review.title}</p><div class="ag-domain" dir="ltr">${review.destination}</div>
+    ${!review.external&&(review.details.address||review.details.query)?html`<p dir="ltr" class="ag-preview">${review.details.address||review.details.query}</p>`:
+      !review.external&&review.details.fields?html`<dl class="ag-preview">${review.details.fields.map(f=>html`<dt>${f.field} (${f.id})</dt><dd>${f.value}</dd>`)}</dl>`:
+      html`<pre dir="ltr">${JSON.stringify(review.details,null,2).replace(/[\u202a-\u202e\u2066-\u2069]/g,'�')}</pre>`}
+    <p class="small">${review.external?'This can change data in the connected service. Check the destination and every value.':'Approve this step only. Check for private information before sharing.'}</p>
+    <div class="ag-row"><button class="btn" disabled=${busy} onClick=${()=>decide(false)}>Decline</button>
+      <button class="btn primary" disabled=${busy} onClick=${()=>decide(true)}>Approve once</button></div>
+  </section>`;
+}
+
+function Reply({turn:t,agent,toggle,prepare,showPage,hasPage}) {
+  const [expanded,setExpanded]=useState(false);
+  const download=()=>{
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob([t.answer,'\n\n',...t.sources.map(s=>s.url+'\n')],{type:'text/plain;charset=utf-8'}));
+    link.download='agent-answer-'+t.id+'.txt';link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  };
+  return html`<article class="ag-turn" id=${'ag-turn-'+t.id}>
+    <div class="ag-question">${t.question}</div>
+    ${(t.answer||t.error)&&html`<div class="ag-reply">
+      <div class="ag-row ag-by">${mark(agent)}<b>${t.mode==='chat'?agent.name:({page:'Browser',search:'Web search',overview:'Book summary'})[t.mode]}</b>
+        <small>${clock(t.created)}</small></div>
+      ${t.error&&html`<p class="form-error">${t.error}</p>`}
+      ${t.answer&&(t.mode==='chat'?html`<${Markdown} text=${t.answer} sources=${t.sources}/>`:html`
+        <div class="ag-plain">${t.mode==='search'&&!expanded?'Found '+t.sources.length+' sources. Open a result or use its browser button to read it here.':t.mode==='page'&&!expanded?t.answer.split('\n')[0]:t.answer}</div>
+        ${['search','page'].includes(t.mode)&&html`<button class="ag-link" onClick=${()=>setExpanded(!expanded)}>${expanded?'Show less':'Read more'}</button>`}`)}
+      ${t.sources.length>0&&html`<div class="ag-sources">
+        ${t.sources.map(s=>html`<div key=${s.url}><a href=${s.url} rel="noopener noreferrer" target="_blank" title=${s.url}>
+          <b>${new URL(s.url).hostname}</b> <span class="ellipsis">${s.title}</span></a>
+          <button title="Open in agent browser" aria-label="Open in agent browser" onClick=${()=>prepare('page',s.url)}>${icon('desktop',15)}</button></div>`)}
+      </div>`}
+      ${t.answer&&html`<div class="ag-row ag-answer-actions">
+        ${hasPage&&html`<button onClick=${showPage}>${icon('desktop',14)} View page</button>`}
+        <button onClick=${toggle}>${icon(t.saved?'check':'folder',14)}${t.saved?'Saved':'Save'}</button>
+        <button onClick=${download}>${icon('download',14)} Download</button>
+      </div>`}
+    </div>`}
+  </article>`;
+}
+
+export function Agents({ctx}) {
+  const base='/b/'+ctx.bid+'/agents';
+  const [data,setData]=useState(null),[error,setError]=useState(''),[draft,setDraft]=useState('');
+  const [mode,setMode]=useState('chat'),[panel,setPanel]=useState(''),[tab,setTab]=useState('activity');
+  const [chosen,setChosen]=useState('books'),[thread,setThread]=useState(''),[filter,setFilter]=useState('');
+  const [books,setBooks]=useState(true),[connectors,setConnectors]=useState(false),[modal,setModal]=useState('');
+  const [busy,setBusy]=useState(false);
+  const sequence=useRef(0),input=useRef(),log=useRef(),target=useRef(),sending=useRef(false),retry=useRef();
+  const refresh=async(id=thread)=>{
+    const seq=++sequence.current;
+    try {
+      const result=await api(base+(id?'?thread='+encodeURIComponent(id):''));
+      if(seq===sequence.current) {setData(result);setError('');}
+      return result;
+    }catch(e){if(seq===sequence.current)setError(e.message);}
+  };
+  useEffect(()=>{refresh(); return ()=>{sequence.current++;};},[thread]);
+  useEffect(()=>{
+    if(!data?.resetAt)return;
+    const timer=setTimeout(()=>refresh(), Math.max(1000,Date.parse(data.resetAt)-Date.now()+250));
+    return ()=>clearTimeout(timer);
+  },[data?.resetAt,thread]);
+  const active=data?.threads.some(t=>t.active);
+  useEffect(()=>{
+    if(!active&&!data?.browser)return;
+    const timer=setTimeout(()=>refresh(),data.job&&!data.job.review?1100:active?4000:30000);
+    return ()=>clearTimeout(timer);
+  },[data,thread,error]);
+  useEffect(()=>{
+    if (!log.current) return;
+    const node=target.current&&document.getElementById('ag-turn-'+target.current);
+    if(node){node.scrollIntoView({block:'nearest'});target.current=null;}
+    else log.current.scrollTop=log.current.scrollHeight;
+  },[data?.turns.at(-1)?.id,data?.turns.at(-1)?.answer,data?.job?.review?.id,data?.job?.label,thread]);
+  const post=async(path,body)=>{
+    const result=await api(base+path,{method:'POST',body});
+    if (path!=='/threads/remove') await refresh();
+    return result;
+  };
+  const action=async fn=>{
+    if (sending.current) return;
+    sending.current=true;setBusy(true);
+    try {await fn();} catch(e){toast(e.message,'error');await refresh();}
+    finally {sending.current=false;setBusy(false);}
+  };
+  const select=(id,chat='',turn=null)=>{
+    if (busy) return;
+    setPanel('');setChosen(id);setMode('chat');setDraft('');setConnectors(false);setBooks(id==='books');
+    target.current=turn;retry.current=null;
+    if(chat!==thread){setThread(chat);setData(d=>({...d,turns:[],job:null,browser:null,snapshot:null}));}
+    else if(turn)document.getElementById('ag-turn-'+turn)?.scrollIntoView();
+  };
+  if(!data)return html`<div class="page" role="status">${error||'Opening agents…'} ${error&&html`<button class="btn" onClick=${()=>refresh()}>Retry</button>`}</div>`;
+  const all=[...agents,...data.profiles.map(custom)];
+  const agent=all.find(a=>a.id===chosen)||agents[0];
+  const job=data.job,model=data.selection,review=job?.review;
+  const goThread=(id,turn)=>select(data.threads.find(t=>t.id===id)?.agent||'books',id,turn);
+  const send=(kind=mode)=>{
+    if(job||busy||(!draft.trim()&&kind!=='overview'))return;
+    if(kind==='chat'&&!model){setModal('model');return;}
+    action(async()=>{
+      const body={message:draft.trim(),agent:agent.id,thread,mode:kind,books,connectors,cloud:data.cloud,provider:model?.provider,model:model?.model};
+      const key=JSON.stringify(body);
+      if(retry.current?.key!==key)retry.current={key,id:requestId()};
+      const next=await api(base+'/send',{method:'POST',body:{...body,requestId:retry.current.id}});
+      retry.current=null;setPanel('');
+      if(kind!=='overview')setDraft('');
+      setMode('chat');
+      if(next.thread!==thread)setThread(next.thread);
+      else await refresh();
+    });
+  };
+  const prepare=(kind,text='')=>{
+    if (busy) return;
+    setPanel('');setModal('');
+    if (kind==='overview') {send(kind);return;}
+    setMode(kind);setDraft(text);requestAnimationFrame(()=>input.current?.focus());
+  };
+  const remove=async (t)=>{
+    if(await confirmDialog({title:'Delete conversation?',body:'This removes the chat and any saved answers in it, and closes its browser.',danger:true,confirmLabel:'Delete chat'})) {
+      action(async()=>{
+        await post('/threads/remove',{thread:t.id});
+        if(t.id===thread){setThread('');setDraft('');setMode('chat');setData(d=>({...d,turns:[],job:null,browser:null,snapshot:null}));}else await refresh();
+      });
+    }
+  };
+  const removeProfile=async()=>{
+    if(await confirmDialog({title:'Remove '+agent.name+'?',danger:true,confirmLabel:'Remove agent'}))
+      action(async()=>{await post('/profiles/remove',{id:agent.id});setChosen('books');setDraft('');setBooks(true);setConnectors(false);});
+  };
+  const recent=data.threads.filter(t=>t.title.toLowerCase().includes(filter.trim().toLowerCase()));
+  const events=data.turns.flatMap(t=>t.events).reverse();
+  const links=data.turns.flatMap(t=>t.sources).reverse();
+  const noModel=mode==='chat'&&!model;
+  const showPage=()=>setModal('page');
+  const setTool=kind=>{
+    if (kind!==mode) setDraft('');
+    setMode(kind);input.current?.focus();
+  };
+  const prompt=mode==='page'?'Paste a public https:// address…':mode==='search'?'Search for public information…':'Message '+agent.name+'…';
+  return html`<section class=${'ag-space '+(panel?'show-'+panel:'')} style=${{'--ag-tone':agent.color}}>
+    ${panel&&html`<button class="ag-shade" aria-label="Close panel" onClick=${()=>setPanel('')}/>`}
+    <aside class="ag-rail" aria-label="Your agents">
+      <div class="ag-row ag-rail-top"><strong>My agents</strong><span class="spacer"/>
+        <button class="ag-mini" title="Create an agent" aria-label="Create an agent" onClick=${()=>setModal('new')}>${icon('plus',19)}</button>
+        <button class="ag-mini ag-left-toggle" aria-label="Close agents" onClick=${()=>setPanel('')}>${icon('x')}</button>
+      </div>
+      <div class="ag-profiles">${all.map(a=>html`<button key=${a.id} class=${'ag-profile'+(agent.id===a.id?' on':'')} onClick=${()=>select(a.id)} aria-pressed=${a.id===chosen}>
+        ${mark(a)}<span class="ellipsis"><b>${a.name}</b><small class="ellipsis">${a.about}</small></span>
+      </button>`)}</div>
+      <div class="ag-section">Conversations</div>
+      <label class="ag-filter">${icon('search',15)}<input type="search" placeholder="Search chats" aria-label="Search chats" value=${filter} onInput=${e=>setFilter(e.target.value)}/></label>
+      <div class="ag-chats">
+        ${!recent.length&&html`<p class="ag-note">${filter?'No matching chats.':'New chats will appear here.'}</p>`}
+        ${recent.map(t=>html`<div class=${'ag-chat-item'+(thread===t.id?' on':'')} key=${t.id}>
+          <button class="grow" onClick=${()=>goThread(t.id)}><span class="ellipsis">${t.title}</span>
+            <small>${t.review?'Review needed':t.active?'Working…':all.find(a=>a.id===t.agent)?.name}</small></button>
+          <button class="ag-mini" disabled=${t.active||busy} title="Delete chat" aria-label="Delete chat" onClick=${()=>remove(t)}>${icon('trash',14)}</button></div>`)}
+      </div>
+      <button class="ag-manage" onClick=${()=>setModal('model')}>${icon('gear',17)} Agent settings</button>
+    </aside>
+
+    <div class="ag-center">
+      <header class="ag-row ag-head">
+        <button class="ag-mini ag-left-toggle" aria-label="Choose agent" onClick=${()=>setPanel('left')}>${icon('users',19)}</button>
+        ${mark(agent)}<b class="ellipsis">${agent.name}</b><span class="spacer"/>
+        <button class="ag-mini" onClick=${()=>select(chosen)} title="New chat" aria-label="New chat">${icon('pencil',17)}<span>New chat</span></button>
+        <button class="ag-mini" onClick=${()=>setModal('model')} title="Settings" aria-label="Settings">${icon('gear',18)}</button>
+        <button class="ag-mini ag-right-toggle" aria-label="Activity and browser" onClick=${()=>setPanel('right')}>${icon('desktop',18)}</button>
+      </header>
+      <div class="ag-log" ref=${log} aria-label="Conversation">
+        ${!data.turns.length?html`<div class="ag-intro">
+          <div class="ag-emblem">${mark(agent,true)}${icon('sparkle',24)}</div>
+          <h2>${agent.heading}</h2>
+          <p>${agent.instructions||'Try a suggestion or start with your own question.'}</p>
+          <div class="ag-ideas">${agent.ideas.map(([symbol,label,kind='chat',value=label])=>html`<button onClick=${()=>prepare(kind,value)}>
+            ${icon(symbol,18)}<span>${label}</span>${icon('right',14)}</button>`)}</div>
+          ${agent.instructions&&html`<button class="ag-link" onClick=${removeProfile}>Remove agent</button>`}
+        </div>`:html`<div class="ag-messages">
+          ${data.turns.map(t=>html`<${Reply} key=${t.id} turn=${t} agent=${agent} prepare=${prepare} showPage=${showPage}
+            hasPage=${data.browser&&t.sources.some(s=>s.url===data.browser.url)} toggle=${()=>action(()=>post('/save',{thread,turn:t.id,saved:!t.saved}))}/>`)}
+          ${review?html`<${Review} review=${review} busy=${busy} decide=${allow=>action(()=>post('/decision',{thread,id:review.id,allow}))}/>`:
+            job&&html`<div class="ag-row ag-working" role="status"><i/>${job.label}…</div>`}
+        </div>`}
+      </div>
+      <div class="ag-bottom">
+        ${error&&html`<p role="alert" class="form-error">${error} <button class="btn sm" onClick=${()=>refresh()}>Retry</button></p>`}
+        ${noModel&&html`<button class="ag-setup" onClick=${()=>setModal('model')}>
+          ${icon('sparkle',18)}<span><b>Connect OpenAI or Claude</b><small>Book summaries, web search and the browser work now.</small></span>${icon('right',16)}</button>`}
+        <form class="ag-compose" onSubmit=${e=>{e.preventDefault();send();}}>
+          <textarea disabled=${busy} aria-label="Message" placeholder=${prompt} rows="2" value=${draft} ref=${input} maxlength=${mode==='search'?500:mode==='page'?4096:8000}
+            onInput=${e=>setDraft(e.target.value)}
+            onKeyDown=${e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}}}></textarea>
+          <div class="ag-row ag-compose-bar">
+            ${[['chat','sparkle','Chat'],['search','globe','Search'],['page','desktop','Browser']].map(([id,symbol,label])=>html`<button type="button" aria-pressed=${mode===id} onClick=${()=>setTool(id)}>
+              ${icon(symbol,15)}${label}</button>`)}
+            <span class="spacer"/>
+            ${job?html`<button type="button" class="ag-send" aria-label="Stop" disabled=${busy} onClick=${()=>action(()=>post('/stop',{thread}))}>${icon('stop',20)}</button>`:
+              html`<button type="submit" class="ag-send" aria-label=${noModel?'Connect a provider':mode==='page'?'Open page':mode==='search'?'Run search':'Send message'}
+                disabled=${busy||!draft.trim()||(mode==='chat'&&data.remaining===0)}>${icon('send',21)}</button>`}
+          </div>
+        </form>
+        <div class="ag-disclosure">${mode==='page'?(data.cloud?'Opens in Browserbase. Use public addresses only.':'Reads a public page. Drafts stay here until you close the page.'):
+          mode==='search'?'Only this query goes to Exa Search. Leave out personal information.':
+          html`${model&&html`<button onClick=${()=>setModal('model')}>${providerNames[model.provider]} · ${model.model} ${icon('down',11)}</button>`}
+            ${model&&html`<span>${books?'Recent chat and requested book data go to the model.':'Recent chat goes to the model.'} </span>`}
+            ${data.remaining!=null?data.remaining+' left today · ':''}Leave out passwords and tax IDs.`}</div>
+      </div>
+    </div>
+
+    <aside class="ag-detail" aria-label="Agent details">
+      <div class="ag-row ag-tabs">
+        ${['activity','library'].map(id=>html`<button aria-pressed=${tab===id} onClick=${()=>setTab(id)}>${id==='library'?'Library':'Activity'}</button>`)}
+        <button class="ag-mini ag-right-toggle" aria-label="Close details" onClick=${()=>setPanel('')}>${icon('x')}</button>
+      </div>
+      ${tab==='activity'?html`
+        <div class="ag-section">Browser</div>
+        ${data.browser?html`<button class="ag-machine" onClick=${showPage}>
+          <span class="ag-screen">${icon('desktop',19)}</span><span class="grow"><b class="ellipsis">${data.browser.title}</b><small>${data.browser.takenOver?'You have control':data.browser.draft.length?'Draft ready':'View page'}</small></span>${icon('right',15)}</button>`:
+          html`<button class="ag-machine" onClick=${()=>prepare('page')}>
+          <span class="ag-screen">${icon('desktop',19)}</span><span class="grow"><b>Open a website</b><small>${data.cloud?'Cloud browser':'Public page reader'}</small></span>${icon('right',15)}</button>`}
+        <button class="ag-link" onClick=${()=>setModal('browser')}>${data.cloud?'Browser settings':'Connect a cloud browser'}</button>
+        <div class="ag-section">Tools for this chat</div>
+        <button class="ag-switch" role="switch" disabled=${!!job||busy} aria-checked=${books} onClick=${()=>setBooks(!books)}>${icon('book')}<span class="grow">Read my books</span><i/></button>
+        ${data.connections.length>0&&html`<button class="ag-switch" role="switch" disabled=${!!job||busy} aria-checked=${connectors} onClick=${()=>setConnectors(!connectors)}>
+          ${icon('plug')}<span class="grow">Use connectors (${data.connections.length})</span><i/></button>`}
+        <button class="ag-switch" onClick=${()=>setModal('connections')}>${icon(data.connections.length?'gear':'plus')}<span class="grow">${data.connections.length?'Manage connectors':'Add connector'}</span>${icon('right',14)}</button>
+        <p class="ag-note">${books?'The model can read reports and transactions. ':''}You approve each external action the agent proposes.</p>
+        <div class="ag-section">This conversation</div>
+        ${job&&html`<p class="ag-event">${icon('clock',14)} ${job.label}</p>`}
+        ${events.map(ev=>html`<div class="ag-event">${icon('check',14)}<div>${ev.label}<small>${clock(ev.at)}</small></div></div>`)}
+        ${!events.length&&!job&&html`<p class="ag-note">Tool activity will appear here.</p>`}
+      `:html`
+        <div class="ag-section">Saved answers</div>
+        ${!data.library.length&&html`<p class="ag-note">Select Save below an answer to keep it here.</p>`}
+        ${data.library.map(item=>html`<button class="ag-saved" onClick=${()=>goThread(item.thread,item.id)}>${icon('file',15)}<span>${item.question}</span></button>`)}
+        <div class="ag-section">Sources in this chat</div>
+        ${!links.length&&html`<p class="ag-note">Web sources will appear here.</p>`}
+        ${links.map(s=>html`<a class="ag-saved" href=${s.url} target="_blank" rel="noopener noreferrer">${icon('globe',15)}<span>${s.title}<small>${new URL(s.url).hostname}</small></span></a>`)}
+      `}
+    </aside>
+    ${modal==='new'&&html`<${CreateAgent} post=${post} select=${select} onClose=${()=>setModal('')}/>`}
+    ${['model','connections','browser'].includes(modal)&&html`<${AgentSettings} ctx=${ctx} data=${data} post=${post} refresh=${()=>refresh()} initial=${modal} onClose=${()=>setModal('')}/>`}
+    ${modal==='page'&&html`<${BrowserPanel} data=${data} thread=${thread} post=${post} onClose=${()=>setModal('')} openLink=${url=>prepare('page',url)}/>`}
+  </section>`;
+}

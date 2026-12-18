@@ -29,7 +29,7 @@ const BOOKKEEPING_PERMISSIONS = [
   'upload_documents', 'delete_documents', 'edit_transactions', 'manage_categories',
   'manage_rules', 'manage_payees', 'manage_accounts', 'manage_journal',
 ];
-export const PERMISSIONS = [...BOOKKEEPING_PERMISSIONS, 'organize_documents', 'upload_files'];
+export const PERMISSIONS = [...BOOKKEEPING_PERMISSIONS, 'organize_documents', 'upload_files', 'use_agents'];
 
 // Only a grant with every previous privilege represented full access. Apply once so
 // an accountant can subsequently remove either new privilege without it coming back.
@@ -355,6 +355,11 @@ export function authorize(user, route, params) {
     const path = route.path.slice(prefix.length);
     const bid = Number(params.bid);
     requirePermission(user, bid);
+    if (path === '/agents' || path.startsWith('/agents/')) {
+      requirePermission(user, bid, 'use_agents');
+      if (!user.ai?.model) refuse(403, 'Ask your accountant to choose an AI model for this login.');
+      return;
+    }
     if ((path === '/client-ai' && route.method === 'GET') || (path === '/client-ai/messages' && route.method === 'POST')) return;
     if (route.method === 'GET' && read.has(path)) return;
     const permission = writes.get(route.method + ' ' + path);

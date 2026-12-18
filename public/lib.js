@@ -107,6 +107,10 @@ export function useRoute() {
 const P = {
   exit: 'M10 4H5v16h5M9 12h12M16 7l5 5-5 5',
   plus: 'M12 5v14M5 12h14',
+  agents: 'M12 3v3M9 3h6M7 6h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4ZM9 11v3m6-3v3M1 12v2m22-2v2',
+  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3a16 16 0 0 0 0 18 16 16 0 0 0 0-18',
+  desktop: 'M3 4h18v13H3zM12 17v3m-4 0h8',
+  plug: 'M8 3v5m8-5v5M5 8h14l-1 5a6 6 0 0 1-12 0zM12 18v3',
   home: 'M4 11l8-7 8 7M6 10v9h4v-5h4v5h4v-9',
   wallet: 'M3 7a2 2 0 0 1 2-2h13v4M3 7v10a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-3M3 7h16a1 1 0 0 1 1 1v3m0 0h-4a2 2 0 0 0 0 4h4m0-4v4',
   list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',

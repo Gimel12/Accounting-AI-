@@ -3,6 +3,7 @@ import { ChatHistory } from './client-ai.js';
 import { html, useState, useEffect, api, Icon, Field, Modal, toast, go, confirmDialog, Popover } from './lib.js';
 
 const PERMISSIONS = [
+  ['use_agents', 'Use Agents', 'Allow web research, form preparation, private connectors and read-only book tools. Choose a model below under Client AI.'],
   ['upload_files', 'Upload supporting files', 'Save receipts, invoices and other files in the document library.'],
   ['organize_documents', 'Organize documents', 'Create folders, move or rename documents and folders, and remove empty folders.'],
   ['upload_documents', 'Import bank statements', 'Import PDF or CSV files and their transactions.'],
@@ -22,7 +23,7 @@ function GrantEditor({ business, permissions, onChange }) {
     <legend class="sr-only">${business.name} permissions</legend>
     <label class="grant-heading"><input type="checkbox" checked=${assigned} onChange=${e => onChange(e.target.checked ? [] : undefined)} />
       <span>${business.name}</span>${assigned && html`<span class="grant-state">${permissions.length ? 'Custom access' : 'View only'}</span>`}</label>
-    ${assigned && html`<div class="grant-options"><p>This client can view and download this business’s books, statements and reports. Select any edits they can make.</p>
+    ${assigned && html`<div class="grant-options"><p>This client can view and download this business’s books, statements and reports. Select any additional access they need.</p>
       <div class="grant-grid">${PERMISSIONS.map(([id, label, detail]) => html`<label class="grant-option" key=${id}><input type="checkbox" checked=${permissions.includes(id)} onChange=${() => toggle(id)} /><span><b>${label}</b><small>${detail}</small></span></label>`)}</div>
     </div>`}
   </fieldset>`;

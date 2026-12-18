@@ -1,0 +1,206 @@
+import { html, useRef, useState, Icon, Modal, Field, href, confirmDialog } from './lib.js';
+import { useCatalog, ProviderList, providerNames } from './ai-providers.js';
+
+const tabs = [['model','Model','sparkle'], ['connections','Connections','plug'], ['browser','Browser','desktop']];
+
+function ClientModel({ data: { selection, remaining } }) {
+  return html`<div class="ags-stack">
+    <h3>Your assigned model</h3>
+    ${selection?.model ? html`<div class="ags-card">
+      <div class="ags-row"><span class="ags-icon"><${Icon} name="sparkle" size=${19}/></span>
+        <div><b>${selection.model}</b><p>${providerNames[selection.provider]}</p></div></div>
+      <div class="ags-quota">${remaining == null ? 'Unlimited messages' : remaining + (remaining === 1 ? ' message left today' : ' messages left today')}</div></div>`
+      : html`<p>No model has been assigned to your login yet.</p>`}
+    <p>Your accountant manages the model and daily allowance for your login.</p>
+    ${selection?.provider === 'local' && html`<p>Your local server processes messages. Approved web searches go to Exa.</p>`}
+  </div>`;
+}
+
+function AccountantModel({ ctx, data, save, busy, refresh, close, clear }) {
+  const catalog = useCatalog();
+  const [draft, setDraft] = useState(null);
+  const modelField = useRef();
+  const primary = p => p.id === 'openai' || p.id === 'anthropic';
+  const order = ['openai', 'anthropic', 'xai', 'local'];
+  const providers = order.map(id => catalog.providers?.find(p => p.id === id)).filter(Boolean)
+    .map(p=>({...p,models:p.models.filter(m=>m.agents!==false)}));
+  const ready = p => p?.configured && p.models.length > 0;
+  const preferred = draft || data.selection;
+  const selected = providers.find(p => p.id === preferred?.provider) || providers.find(p => primary(p) && ready(p));
+  const model = selected?.models.find(m => m.id === preferred?.model) || (selected?.models.length === 1 ? selected.models[0] : null);
+  const current = !!model && selected.id === data.selection?.provider && model.id === data.selection.model;
+  const change = (provider, model = '') => { clear(); setDraft({ provider, model }); };
+  const submit = e => {
+    e.preventDefault();
+    if (model && !current) save('/model', { provider: selected.id, model: model.id }, 'Model saved.');
+  };
+  const setProviders = list => {
+    const added = list.find(p => primary(p) && ready(p) && !ready(providers.find(old => p.id === old.id)));
+    if (added && !data.selection) {
+      change(added.id);
+      requestAnimationFrame(() => {
+        modelField.current?.focus({ preventScroll: true });
+        modelField.current?.scrollIntoView({ block: 'center' });
+      });
+    }
+    catalog.setProviders(list); clear(); refresh();
+  };
+  const keys = html`<section key="keys" class="ags-stack ags-section">
+    <div><h3>Shared API keys</h3>
+      <p>Get a key from <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI</a> or <a href="https://platform.claude.com/keys/api-keys" target="_blank" rel="noopener noreferrer">Claude</a> and add it below. Keys here are shared across the practice.</p></div>
+    <${ProviderList} catalog=${{ ...catalog, providers: catalog.providers && providers.filter(primary), setProviders }}/>
+    ${!catalog.error && providers.some(p => !primary(p)) && html`<details class="ags-other">
+      <summary>Other providers</summary>
+      <${ProviderList} catalog=${{ ...catalog, providers: providers.filter(p => !primary(p)), setProviders }}/>
+    </details>`}
+    <p>For separate keys, choose Edit access under <a href=${href(ctx.bid,'access')} onClick=${close}>Client access</a>.</p>
+  </section>`;
+  const picker = catalog.providers && !catalog.error && html`<form key="picker" class="ags-stack ags-section" onSubmit=${submit}>
+    <h3>Your model for ${ctx.biz.name}</h3>
+    ${providers.some(ready) || selected ? html`<div class="ags-fields">
+      <${Field} label="Provider"><select value=${selected?.id || ''} disabled=${busy} onChange=${e => change(e.target.value)}>
+        <option value="" disabled>Choose a provider</option>
+        ${providers.map(p => html`<option key=${p.id} value=${p.id}>${p.label}</option>`)}
+      </select><//>
+      <${Field} label="Model"><select ref=${modelField} value=${model?.id || ''} disabled=${busy || !ready(selected)} onChange=${e => change(selected.id, e.target.value)}>
+        <option value="" disabled=${!!model}>${!selected || ready(selected) ? 'Choose a model' : 'Connect provider'}</option>
+        ${selected?.models.map(m => html`<option key=${m.id} value=${m.id}>${m.label || m.id}</option>`)}
+      </select><//>
+    </div>` : html`<p>After you save a key, choose a model here.</p>`}
+    ${selected && html`<div class="ags-row">
+      <p class="grow">${!ready(selected) ? 'Connect this provider or refresh its models under Shared API keys.' :
+        selected.id === 'local' ? 'Your local server processes messages. Approved web searches go to Exa.' : 'This provider receives your messages and tool results. Usage charges may apply.'}</p>
+      <button type="submit" class="btn primary" disabled=${busy || !model || current}>
+        ${current && html`<${Icon} name="check" size=${15}/>`}${current ? 'In use' : busy ? 'Saving…' : 'Save model'}
+      </button>
+    </div>`}
+  </form>`;
+  return html`<div class="ags-stack">${data.selection ? [picker, keys] : [keys, picker]}</div>`;
+}
+
+function Connections({ ctx, data, save, busy, clear }) {
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [token, setToken] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  const add = async e => {
+    e.preventDefault();
+    const address = url.trim();
+    let endpoint;
+    try { endpoint = new URL(address); } catch {}
+    if (endpoint?.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port || /[?#]/.test(address)) {
+      setInvalid(true);
+      return;
+    }
+    setToken('');
+    if (await save('/connections', { name: name.trim(), url: address, token: token.trim() }, 'Connector added.')) {
+      setName(''); setUrl('');
+    }
+  };
+  const remove = async c => {
+    if (await confirmDialog({ title: 'Remove ' + c.name + '?', body: 'This login will lose access to its tools for ' + ctx.biz.name + '.',
+      danger: true, confirmLabel: 'Remove connector' })) {
+      await save('/connections/remove', { id: c.id }, 'Connector removed.');
+    }
+  };
+  return html`<div class="ags-stack">
+    <div><h3>Your connections</h3><p>Only your login can use these tools for ${ctx.biz.name}. You review each action before it runs.</p></div>
+    ${data.connections.map(c => html`<div class="ags-card" key=${c.id}>
+      <div class="ags-row"><span class="ags-icon"><${Icon} name="plug" size=${18}/></span>
+        <div class="grow"><b>${c.name}</b><p>${c.hostname}</p></div>
+        <button class="btn sm danger-text" disabled=${busy} aria-label=${'Remove ' + c.name} onClick=${() => remove(c)}>Remove</button>
+      </div>
+      <details><summary>${c.tools.length} ${c.tools.length === 1 ? 'tool' : 'tools'}</summary>
+        <ul>${c.tools.map(name => html`<li key=${name}>${name}</li>`)}</ul></details>
+    </div>`)}
+    ${data.connections.length >= 4 ? html`<p>All four connections are in use. Remove a connector to add another.</p>` : html`<form class="ags-stack ags-section" onSubmit=${add} onInput=${clear} autocomplete="off">
+      <div><h3>Add an MCP connector</h3><p>Use a trusted service that supports Streamable HTTP. Its tool descriptions go to your model.</p></div>
+      <${Field} label="Name"><input required maxlength="60" placeholder="My calendar" value=${name} disabled=${busy} onInput=${e => setName(e.target.value)}/><//>
+      <${Field} label="Server URL" hint="Public HTTPS only. Leave out credentials, query strings and fragments.">
+        <input required type="url" maxlength="2048" autocapitalize="none" spellcheck="false" placeholder="https://example.com/mcp" value=${url} disabled=${busy} aria-invalid=${invalid}
+          onInput=${e => { setInvalid(false); setUrl(e.target.value); }}/>
+      <//>
+      ${invalid && html`<p class="form-error" role="alert">Enter a public HTTPS URL without credentials, custom ports, a query string or a fragment.</p>`}
+      <${Field} label="Bearer token (optional)"><input type="password" autocomplete="off" spellcheck="false" maxlength="4096"
+        value=${token} disabled=${busy} onInput=${e => setToken(e.target.value)}/><//>
+      <div class="ags-actions"><button type="submit" class="btn primary" disabled=${busy || !name.trim() || !url.trim()}>
+        <${Icon} name="plug" size=${15}/>${busy ? 'Working…' : 'Connect and find tools'}</button></div>
+    </form>`}
+  </div>`;
+}
+
+function Browser({ data, save, busy, clear }) {
+  const [apiKey, setKey] = useState('');
+  const [projectId, setProject] = useState('');
+  const [editing, setEditing] = useState(false);
+  const reset = () => { setKey(''); setProject(''); setEditing(false); };
+  const add = async e => {
+    e.preventDefault();
+    if (!apiKey.trim()) return;
+    setKey('');
+    if (await save('/browser/config', { apiKey: apiKey.trim(), projectId: projectId.trim() }, 'Browserbase settings saved.')) reset();
+  };
+  const remove = async () => {
+    if (await confirmDialog({ title: 'Remove Browserbase key?', body: 'You can still read public pages and prepare drafts with the built-in reader.',
+      danger: true, confirmLabel: 'Remove key' })) {
+      if (await save('/browser/config', { apiKey: '', projectId: '' }, 'Browserbase key removed.')) reset();
+    }
+  };
+  return html`<div class="ags-stack">
+    <div class="ags-card ags-row"><span class="ags-icon"><${Icon} name="globe" size=${20}/></span>
+      <div><b>Built-in reader</b><p>Read public pages and draft form answers in chat. No browser key needed.</p></div>
+    </div>
+    <div><div class="ags-row"><h3>Browserbase</h3><span class="ags-state">${data.cloud ? 'Key saved' : 'Optional'}</span></div>
+      <p>Open pages in an isolated cloud browser. Approve fields to fill, then take control to review and submit. This setting applies to your login for this business.</p>
+    </div>
+    <div class="ags-note"><${Icon} name="shield" size=${17}/><p>Browserbase receives page data and form entries. Usage charges may apply. Complete sensitive forms on your own device.</p></div>
+    ${data.cloud && !editing ? html`<div class="ags-actions">
+      <button class="btn danger-text" disabled=${busy} onClick=${remove}>Remove key</button>
+      <button class="btn" disabled=${busy} onClick=${() => { clear(); setEditing(true); }}>Replace key</button>
+    </div>` : html`<form class="ags-stack" onSubmit=${add} onInput=${clear} autocomplete="off">
+      <${Field} label="Browserbase API key" hint=${html`<a href="https://www.browserbase.com/settings" target="_blank" rel="noopener noreferrer">Open Browserbase settings</a>`}><input required type="password" minlength="8" maxlength="1024" pattern="[!-~]+" title="Use a key without spaces." autocomplete="off" spellcheck="false" value=${apiKey}
+        disabled=${busy} onInput=${e => setKey(e.target.value)}/><//>
+      <${Field} label="Project ID (optional)"><input maxlength="100" pattern="[a-zA-Z0-9\\-]+" title="Use letters, numbers and hyphens." autocapitalize="none" spellcheck="false" value=${projectId}
+        disabled=${busy} onInput=${e => setProject(e.target.value)}/><//>
+      <div class="ags-actions">${data.cloud && html`<button type="button" class="btn" disabled=${busy} onClick=${reset}>Cancel</button>`}
+        <button type="submit" class="btn primary" disabled=${busy || !apiKey.trim()}>${busy ? 'Saving…' : 'Save browser key'}</button>
+      </div>
+    </form>`}
+  </div>`;
+}
+
+export function AgentSettings({ ctx, data, post, refresh, onClose, initial = 'model' }) {
+  const [tab, setTab] = useState(initial);
+  const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const clear = () => setNotice(null);
+  const save = async (path, body, message) => {
+    if (pending.current) return false;
+    pending.current = true; setBusy(true); clear();
+    try {
+      await post(path, body);
+      setNotice({ message });
+      return true;
+    } catch (e) { setNotice({ error: true, message: e.message }); return false; }
+    finally { pending.current = false; setBusy(false); }
+  };
+  const close = () => { if (!pending.current) { refresh(); onClose(); } };
+  const Panel = tab === 'browser' ? Browser : tab === 'connections' ? Connections : ctx.accountant ? AccountantModel : ClientModel;
+  return html`<${Modal} title="Agent settings" onClose=${close}>
+    <div class="ags-panel">
+      <div class="ags-tabs" role="group" aria-label="Agent settings sections">
+        ${tabs.map(([id,label,icon]) => html`<button key=${id} aria-pressed=${tab === id} data-autofocus=${tab === id || undefined} disabled=${busy}
+          onClick=${() => { clear(); setTab(id); }}><${Icon} name=${icon} size=${15}/>${label}</button>`)}
+      </div>
+      <div class="modal-body ags-body" key=${tab}>
+        <${Panel} ctx=${ctx} data=${data} save=${save} clear=${clear} busy=${busy} close=${close} refresh=${refresh}/>
+      </div>
+      <div class="modal-foot ags-foot">
+        ${notice ? html`<span class=${notice.error ? 'ags-error' : 'ags-success'} role=${notice.error ? 'alert' : 'status'}>${notice.message}</span>`
+          : html`<span class="ags-scope"><${Icon} name="lock" size=${13}/><span>${ctx.biz.name}</span></span>`}
+        <button type="button" class="btn" disabled=${busy} onClick=${close}>Done</button>
+      </div>
+    </div>
+  <//>`;
+}

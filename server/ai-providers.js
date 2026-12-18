@@ -3,6 +3,7 @@ import { chmodSync, closeSync, linkSync, openSync, readFileSync, unlinkSync, wri
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { agentStep } from './agent-model.js';
 import { DATA_DIR } from './config.js';
 
 const LABELS = { xai: 'xAI / Grok', openai: 'OpenAI', anthropic: 'Anthropic / Claude', local: 'Local model' };
@@ -180,15 +181,17 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
       const keySaved = !!read.get(userId || 0, id)?.credential;
       const configured = id === 'local' ? !!local.base : !!row?.credential;
       return { id, label, configured, keySaved, keySource: row?.credential ? (row.scope ? 'client' : 'shared') : null,
-        models: configured && row ? JSON.parse(row.models).map(({id,label,efforts,defaultEffort}) => ({id,label,efforts,defaultEffort})) : [], updatedAt: row?.scanned || null };
+        models: configured && row ? JSON.parse(row.models).map(({id,label,efforts,defaultEffort,chatCompletions}) =>
+          ({id,label,efforts,defaultEffort,...(chatCompletions ? {agents:false} : {})})) : [], updatedAt: row?.scanned || null };
     }) };
   }
-  function validated(selection, userId) {
+  function validated(selection, userId, forAgent = false) {
     const provider = knownProvider(selection?.provider);
     const row = effective(provider, userId);
     if (!row || !(provider === 'local' ? local.base : row.credential)) problem(400, 'Configure this provider and refresh its models first.');
     const model = JSON.parse(row.models).find(m => m.id === selection.model);
     if (!model) problem(400, 'Select an available model.');
+    if (forAgent && model.chatCompletions) problem(400, 'Choose an OpenAI model with Responses API support.');
     const effort = selection.effort;
     if (effort != null && effort !== '' && !model.efforts.includes(effort)) problem(400, 'Choose a supported reasoning level.');
     return { provider, model: model.id, ...(effort ? { effort } : {}) };
@@ -321,13 +324,41 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     if (typeof text !== 'string' || !text.trim()) problem(502, 'The model returned no reply. Try a lower reasoning level or another model.');
     return text.trim();
   }
-  return { settings, validated, update, complete, localAccountantModel, close: () => db.close() };
+  // This namespace is inaccessible to provider management routes (knownProvider).
+  // AAD binds the encrypted connection to its owner, business and random connection ID.
+  function agentConnection(userId, tenant, id, value) {
+    const name = 'agent/' + tenant + '/' + id;
+    if (value === null) {
+      db.prepare('DELETE FROM providers WHERE scope=? AND provider=?').run(userId, name);
+    } else if (value !== undefined) {
+      save.run(userId, name, seal(JSON.stringify(value), userId, name), '[]', new Date().toISOString());
+    } else {
+      const row = read.get(userId, name);
+      return row ? JSON.parse(unseal(row)) : null;
+    }
+  }
+  async function agent(options) {
+    const { provider, model, userId } = options;
+    validated(options, userId, true);
+    const record = effective(provider, userId);
+    const key = unseal(record);
+    const details = JSON.parse(record.models).find(m => m.id === model);
+    return agentStep({ ...options, local, details, request: async (path, payload, signal) => {
+      const result = await request(provider, key, path, { payload, signal, timeout: 90000 });
+      if (key && JSON.stringify(result).includes(key)) problem(502, 'The provider returned an unusable response.');
+      return result;
+    } });
+  }
+  return { settings, validated, update, complete, localAccountantModel, agent, agentConnection, close: () => db.close() };
 }
 
 let singleton;
 const service = () => singleton ||= createAiProviderService();
 export const providerSettings = userId => service().settings(userId);
 export const validateSelection = (selection, userId) => service().validated(selection, userId);
+export const runAgentStep = options => service().agent(options);
+export const validateAgentModel = (selection,userId) => service().validated(selection,userId,true);
+export const agentConnection = (...args) => service().agentConnection(...args);
 export const completeAiChat = options => service().complete(options);
 export const runLocalAccountantModel = options => service().localAccountantModel(options);
 

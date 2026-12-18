@@ -17,6 +17,7 @@ import { registerDocumentLibrary, uploadDestination } from './document-library.j
 import { streamLessonVideo } from './learn-media.js';
 import { registerAssistant } from './assistant.js';
 import { registerAiProviders } from './ai-providers.js';
+import { registerAgents } from './agents.js';
 import { registerClientChat } from './client-chat.js';
 
 import { authorize, principal, registerAuth, requireClientAccount, requirePermission, hasPermission, forgetBusiness, PUBLIC_ORIGIN } from './auth.js';
@@ -198,6 +199,20 @@ const theBusiness = (id) => get('SELECT * FROM businesses WHERE id=?', Number(id
 registerAuth(on);
 registerAiProviders(on, {requireClientAccount});
 registerClientChat({on, onB, today});
+registerAgents({onB, today, readBooks: async (context, path, {query = {}} = {}) => {
+  // Reuse the same GET handlers and per-request authorization as the signed-in user.
+  const url = new URL('/api/b/' + context.bid + path, 'http://localhost');
+  if (url.pathname !== '/api/b/' + context.bid + path) bad('Invalid tool path.');
+  const {route, params} = findRoute('GET', url.pathname);
+  const reauthorize = () => {
+    const user = context.authorizeBusiness();
+    authorize(user, route, params);
+    return user;
+  };
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) if (v != null && v !== '') q.set(k, v);
+  return route.handler({user: reauthorize(), params, reauthorize, q});
+}});
 on('GET', '/api/app', () => ({ name: 'Nexgen_accounting', version: VERSION, schema: SCHEMA_VERSION, dataDir: DATA_DIR, backupDir: BACKUP_DIR, node: process.version, lastBackup: lastBackup() }));
 on('GET', '/api/businesses', c => all('SELECT * FROM businesses ORDER BY id')
   .filter(b => c.user.role === 'accountant' || c.user.grants.some(g => g.business_id === b.id))
