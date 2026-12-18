@@ -252,7 +252,7 @@ export function Documents({ ctx, query }) {
         : html`<div class="library-empty"><span class="library-empty-icon"><${Icon} name=${term ? 'search' : 'folder'} size=${25}/></span><h3>${term ? 'No matching items' : folderId === null ? 'No documents yet' : 'This folder is empty'}</h3>
           <p>${term ? 'Try a different filename or folder name.' : 'Folders, supporting files and imported bank statements appear here.'}</p></div>`}
     </div>
-    ${!folderId && ctx.biz.txnCount > 0 && html`<details class="library-progress"><summary>Bookkeeping progress</summary><${ReviewProgress} ctx=${ctx}/></details>`}
+    ${!folderId && ctx.biz.txnCount > 0 && html`<details class="library-progress"><summary>Bookkeeping progress</summary><${ReviewProgress} page="documents" ctx=${ctx}/></details>`}
     ${modal && ['create', 'rename', 'move'].includes(modal.action) && html`<${OrganizeDialog} key=${modal.action + (modal.item?.id || '')} action=${modal.action} item=${modal.item} currentFolder=${folderId} folders=${folders} bid=${bid} close=${close} done=${() => { close(); refresh(); }} />`}
     ${modal?.action === 'upload' && html`<${FileUploadDialog} bid=${bid} folderId=${folderId} folderName=${folderName} close=${close} done=${refresh}/>`}
     ${modal?.action === 'import' && html`<${ImportDialog} ctx=${ctx} folderId=${folderId} folderName=${folderName} close=${close}/>`}

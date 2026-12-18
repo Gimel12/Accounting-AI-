@@ -1,4 +1,4 @@
-import { ReviewProgress, REVIEW_STEPS } from './workflow.js';
+import { ReviewProgress, reviewStatus, REVIEW_STEPS } from './workflow.js';
 import { html, useState, useEffect, api, useData, money, compactMoney, shortDate, longDate, dateTime, localDateTime, timeAgo, fileSize, go, href, plural, Icon, toast, guard, Field, confirmDialog, CategoryPicker, CatChip, Empty } from './lib.js';
 import { Dropzone } from './pages-data.js';
 import { AssistantSettings, useAssistant } from './assistant.js';
@@ -61,13 +61,15 @@ export function Overview({ ctx }) {
   }
   const missing = o.coverage.filter((a) => a.missing.length);
   const range = `${shortDate(o.from)} – ${shortDate(o.to)}`;
-  const draft = o.review > 0 || o.uncategorized > 0 || o.statements.failed > 0 || o.statements.unverified > 0 || o.unresolved?.length > 0;
+  const status = reviewStatus(ctx, o);
+  const draft = status.draft;
+  const importUrl = href(bid, 'documents', { action:'import' });
   const items = [
-    o.review > 0 ? { warn: true, text: `${plural(o.review, 'transaction')} need review`, sub: 'Reports are a draft until these are confirmed.', link: href(bid, 'review'), action: 'Review' } : { text: 'Every transaction has been reviewed' },
-    o.uncategorized > 0 ? { warn: true, text: `${plural(o.uncategorized, 'transaction')} have no category`, sub: 'They show up as “Uncategorized” in the reports.', link: href(bid, 'transactions', { category: 'none' }), action: 'Open' } : null,
-    o.statements.failed > 0 ? { bad: true, text: `${plural(o.statements.failed, 'statement')} do not match the bank totals`, sub: 'Open Documents and check them before trusting the numbers.', link: href(bid, 'documents'), action: 'Open' } : null,
+    o.review > 0 ? { warn: true, text: `${plural(o.review, 'transaction')} to review`, sub: 'Reports are a draft until these are confirmed.', link: href(bid, 'review'), action: 'Review' } : { text: 'All transactions accepted' },
+    o.uncategorized > 0 ? { warn: true, text: `${plural(o.uncategorized, 'transaction')} without a category`, sub: 'They show up as “Uncategorized” in the reports.', link: href(bid, 'transactions', { category: 'none' }), action: 'Open' } : null,
+    o.statements.failed > 0 ? { bad: true, text: `${plural(o.statements.failed, 'statement')} with a bank total mismatch`, sub: 'Open Documents and check them before trusting the numbers.', link: href(bid, 'documents'), action: 'Open' } : null,
     o.statements.n > 0 && !o.statements.failed ? (o.statements.unverified ? { text: `${o.statements.ok} of ${plural(o.statements.n, 'statement')} match the bank to the cent`, sub: `${o.statements.unverified} could not be checked (no balances in the file).`, link: href(bid, 'documents'), action: 'Open' } : { text: `All ${plural(o.statements.n, 'statement')} match the bank to the cent` }) : null,
-    ...missing.map((a) => ({ warn: true, text: `${a.name}${a.last4 ? ' ••' + a.last4 : ''} is missing ${a.missing.length > 3 ? plural(a.missing.length, 'month') : a.missing.join(', ')}`, sub: `Statements cover it through ${shortDate(a.through)}.`, link: href(bid, 'documents'), action: ctx.can('upload_documents') ? 'Upload' : 'View' })),
+    ...missing.map((a) => ({ warn: true, text: `${a.name}${a.last4 ? ' ••' + a.last4 : ''} is missing ${a.missing.length > 3 ? plural(a.missing.length, 'month') : a.missing.join(', ')}`, sub: `Statements cover it through ${shortDate(a.through)}.`, link: ctx.can('upload_documents') ? importUrl : href(bid, 'documents'), action: ctx.can('upload_documents') ? 'Upload' : 'View' })),
     o.gaps > 0 ? { warn: true, text: 'A statement seems to be missing in the middle', sub: 'One beginning balance does not continue from the previous ending balance.', link: href(bid, 'documents'), action: 'Open' } : null,
     o.balanced ? { warn: !!o.unresolved?.length, text: o.unresolved?.length ? 'The equation balances; accounts still need attention' : 'The balance sheet equation balances', sub: o.unresolved?.length ? 'Unmatched transfers or card payments remain. Check the other accounts before relying on the balance sheet.' : '', link: href(bid, 'balance'), action: 'Check' } : { bad: true, text: 'The balance sheet is out of balance', link: href(bid, 'balance'), action: 'Open' },
     biz.closed_through ? { lock: true, text: `Books are closed through ${shortDate(biz.closed_through)}`, link: ctx.accountant ? href(bid, 'settings') : null, action: 'Change' } : null,
@@ -77,14 +79,14 @@ export function Overview({ ctx }) {
   return html`<div class="page">
     <div class="page-head">
       <div><h2>${biz.name}</h2><p class="muted">${biz.entity_type ? `${biz.entity_type} · ` : ''}Books from ${shortDate(o.firstDate)} to ${shortDate(o.lastDate)} · ${plural(o.transactions, 'transaction')}</p></div>
-      <div class="page-actions">${ctx.can('upload_documents') && html`<a class="btn" href=${href(bid, 'documents', { action: 'import' })}><${Icon} name="upload" size=${14} />Import statements</a>`}<a class="btn primary" href=${`/api/b/${bid}/reports/workbook?from=${o.from}&to=${o.to}`}><${Icon} name="table" size=${14} />Excel for the accountant</a></div>
+      <div class="page-actions">${ctx.can('upload_documents') && status.next?.url !== importUrl && html`<a class="btn" href=${importUrl}><${Icon} name="upload" size=${14} />Import statements</a>`}<a class="btn primary" href=${`/api/b/${bid}/reports/workbook?from=${o.from}&to=${o.to}`}><${Icon} name="table" size=${14} />Excel for the accountant</a></div>
     </div>
-    <${ReviewProgress} ctx=${ctx} overview=${o} />
+    <${ReviewProgress} ctx=${ctx} status=${status} />
     <div class="kpis">
       ${kpi('Cash in the bank', money(o.cash), `as of ${shortDate(o.to)}`, href(bid, 'accounts'))}
       ${kpi(draft ? 'Draft income' : 'Income', money(o.income), range, href(bid, 'pnl', { from: o.from, to: o.to }))}
       ${kpi(draft ? 'Draft costs and expenses' : 'Costs and expenses', money(o.costs), range, href(bid, 'pnl', { from: o.from, to: o.to }))}
-      ${kpi(draft ? 'Draft net income' : 'Net income', money(o.netIncome), draft ? 'Pending review — not final profit' : o.income ? `${((o.netIncome / o.income) * 100).toFixed(1)}% of income` : range, href(bid, 'pnl', { from: o.from, to: o.to }))}
+      ${kpi(draft ? 'Draft net income' : 'Net income', money(o.netIncome), draft ? 'Some checks are still open' : o.income ? `${((o.netIncome / o.income) * 100).toFixed(1)}% of income` : range, href(bid, 'pnl', { from: o.from, to: o.to }))}
     </div>
     <div class="cols">
       <section class="card">
@@ -116,7 +118,7 @@ export function Review({ ctx }) {
   const [choice, setChoice] = useState({});
   const [stage, setStage] = useState(null);
   const [o] = useData(() => api(`/b/${bid}/overview`), [bid, ctx.version]);
-  const startAll = () => guard(async () => { const r = await api(`/b/${bid}/review/start`, { method: 'POST' }); toast(`${plural(r.changed, 'automatic match')} added to review`); reload(); reloadAll(); });
+  const startAll = () => guard(async () => { const r = await api(`/b/${bid}/review/start`, { method: 'POST' }); toast(r.changed ? `${r.changed} automatic ${r.changed === 1 ? 'match' : 'matches'} added to review` : 'No automatic matches to review'); reload(); reloadAll(); });
   if (!groups) return html`<div class="loading">Loading…</div>`;
   const total = groups.reduce((s, g) => s + g.count, 0);
   const counts = Object.fromEntries(REVIEW_STEPS.map((s) => [s.id, groups.filter((g) => g.stage === s.id).reduce((n, g) => n + g.count, 0)]));
@@ -133,9 +135,12 @@ export function Review({ ctx }) {
     if (r) { toast(`${plural(g.count, 'transaction')} confirmed as ${byId.get(category_id)?.name}${r.rule ? '. Remembered for next time.' : '.'}`); reload(); reloadAll(); }
   };
   const flip = (k) => { const s = new Set(open); if (s.has(k)) s.delete(k); else s.add(k); setOpen(s); };
-  if (!groups.length) return html`<div class="page"><${ReviewProgress} ctx=${ctx} overview=${o} onStartAll=${ctx.can('edit_transactions') ? startAll : undefined} /><${Empty} icon="check" title="Review queue complete">Check your statements and balance sheet next. You can include automatic matches above if you want to confirm those too.<//>${o?.unresolved?.length ? html`<div class="notice">Some transfers or card balances are unresolved. <a href=${href(bid, 'balance')}>Check the balance sheet</a></div>` : ''}</div>`;
+  if (!groups.length) return html`<div class="page">
+    ${(o?.transactions ?? ctx.biz.txnCount) ? html`<${ReviewProgress} page="review" ctx=${ctx} overview=${o} onStartAll=${ctx.can('edit_transactions') ? startAll : undefined} />`
+      : html`<${Empty} icon="inbox" title="No transactions yet"><a href=${href(bid,'documents')}>View documents</a><//>`}
+  </div>`;
   return html`<div class="review-page">
-    <div class="pad"><${ReviewProgress} ctx=${ctx} overview=${o} onStartAll=${ctx.can('edit_transactions') ? startAll : undefined} />
+    <div class="pad"><${ReviewProgress} page="review" ctx=${ctx} overview=${o} onStartAll=${ctx.can('edit_transactions') ? startAll : undefined} />
     <nav class="review-stages" aria-label="Review steps">${REVIEW_STEPS.map((s, i) => html`<button class=${'btn ' + (active === s.id ? 'primary' : '')} aria-current=${active === s.id ? 'step' : undefined} onClick=${() => setStage(s.id)}>${i + 1}. ${s.title} · ${counts[s.id]}</button>`)}</nav>
     <h2>${step.title}</h2><p class="review-help">${step.help}</p></div>
     <div class="toolbar">
