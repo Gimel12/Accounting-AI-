@@ -41,11 +41,13 @@ export function HermesPanel({ data: { hermes, hermesAllowed }, save, busy, clear
     ${hermes ? html`
       <div class="ags-card ags-row" role="status">
         <span class="ags-icon"><${Icon} name=${hermesAllowed ? 'desktop' : 'lock'} size=${19}/></span>
-        <div class="grow"><bdi><b>${hermes.name}</b></bdi><p>${hermes.hostname}</p>
+        <div class="grow"><bdi><b>${hermes.name}</b></bdi><p>${hermes.hostname.endsWith('.hermes.private')?'Private network · Owner only':hermes.hostname}</p>
           ${hermes.model && html`<p>Agent · <bdi>${hermes.model}</bdi></p>`}</div>
         <span class=${'ags-state' + (hermesAllowed ? '' : ' agg-off')}>${hermesAllowed ? 'Connected' : 'Off'}</span>
       </div>
-      ${hermesAllowed && html`<p>This computer receives tasks sent to Hermes from this login. Review critical actions directly in Hermes using the controls set up by its owner.</p>`}
+      ${hermesAllowed && (hermes.hostname.endsWith('.hermes.private')
+        ? html`<p>This profile runs on your Mac. Keep it awake and connected to Tailscale during scheduled work. Only tasks you send to Hermes go to this profile.</p>`
+        : html`<p>This computer receives tasks sent to Hermes from this login. Review critical actions directly in Hermes using the controls set up by its owner.</p>`)}
       <div class="ags-actions"><button type="button" class="btn danger-text" disabled=${busy} onClick=${unlink}>${busy ? 'Unlinking…' : 'Unlink'}</button></div>`
     : hermesAllowed && html`
       <div><h3>Connect a dedicated Hermes computer</h3>
