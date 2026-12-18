@@ -21,6 +21,7 @@ import { relinkRules } from './categorize.js';
 import { assistantSettings, publicSettings, saveKey, removeKey, saveModel, looksLikeKey, BASE_URL, MODELS } from './assistant-config.js';
 import { TOOL, API_TOOLS, checkInput, withoutNulls, ToolError, chartOfBooks } from './assistant-tools.js';
 import { accountantPreferences, saveAccountantPreferences, publicAccountantModel, accountantModel } from './accountant-model.js';
+import { checkLocalHosts } from './ai-providers.js';
 import { askLocalAccountant } from './assistant-local.js';
 import { SYSTEM, contextBlock } from './assistant-prompt.js';
 
@@ -303,10 +304,23 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
   const theKey = () => { const s = assistantSettings(); if (!s.key) bad('The assistant is not set up yet. Add a Claude API key in Settings.', 409); return s; };
 
   // ----- Setup -----
-  on('GET', '/api/assistant', c => publicAccountantModel(c.user));
-  on('GET', '/api/assistant/preferences', c => accountantPreferences(c.user));
+  on('GET', '/api/assistant', async c => {
+    const current = publicAccountantModel(c.user);
+    if (current.provider === 'anthropic') return current;
+    await checkLocalHosts();
+    c.reauthorize();
+    return publicAccountantModel(c.user);
+  });
+  on('GET', '/api/assistant/preferences', async c => {
+    await checkLocalHosts();
+    c.reauthorize();
+    return accountantPreferences(c.user);
+  });
   on('PUT', '/api/assistant/preferences', async c => {
-    const saved = saveAccountantPreferences(c.user, await c.json());
+    const body = await c.json();
+    if (body?.provider === 'vllm' || body?.provider === 'local') await checkLocalHosts();
+    c.reauthorize();
+    const saved = saveAccountantPreferences(c.user, body);
     for (const turn of running.values()) {
       if (turn.userId === c.user.id && (turn.provider !== saved.provider || turn.model !== saved.model || turn.effort !== saved.effort)) turn.controller.abort();
     }
@@ -386,7 +400,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
 
   /** Keep asking Claude and running its tools until it has nothing more to do, or needs a yes. */
   async function loop(chat, io, settings, verifyTurn) {
-    const local = settings.provider === 'local';
+    const local = settings.provider === 'local' || settings.provider === 'vllm';
     const api = local ? null : client(settings.key);
     const { emit, signal } = io;
     const usage = (chat.state.usage ||= { in: 0, out: 0, read: 0, write: 0, last: 0 });
@@ -395,7 +409,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       if (step >= MAX_STEPS) { emit('item', addItem(chat, { t: 'note', kind: 'info', text: 'The assistant stopped after many steps. Say “continue” if there is more to do.' })); return; }
       verifyTurn();
       const message = local
-        ? await askLocalAccountant({ model:settings.model, effort:settings.effort, system:SYSTEM, tools:API_TOOLS,
+        ? await askLocalAccountant({ provider:settings.provider, model:settings.model, effort:settings.effort, system:SYSTEM, tools:API_TOOLS,
           messages:chat.messages, signal:io.signal, emit:io.emit })
         : await askResilient(api, settings, chat, io);
       verifyTurn();
@@ -499,6 +513,7 @@ export function registerAssistant({ on, onB, bad, callApi, changes, STREAMED, SE
       let why;
       if (ac.signal.aborted) why = {kind:'stopped', message:'Stopped.'};
       else if (e.status && !(e instanceof Anthropic.APIError)) why = {kind:'error', message:e.message};
+      else if (settings.provider === 'vllm') why = {kind:'error', message:'vLLM Remote could not finish this reply. Check the server connection and try again.'};
       else if (settings.provider === 'local') why = {kind:'error', message:'The local model could not finish this reply. Check the local AI service and try again.'};
       else why = explain(e);
       emit('reset', {});

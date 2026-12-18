@@ -264,7 +264,9 @@ export function Settings({ ctx, query }) {
       <dl class="about">
         <dt>Version</dt><dd>Nexgen_accounting ${app?.version || ''}</dd>
         <dt>Your data</dt><dd class="mono">${app?.dataDir || ''}</dd>
-        <dt>Assistant privacy</dt><dd>${!ai ? 'Loading assistant status…' : ai.provider === 'local' ? 'Your books are stored on the Mac mini. Your accountant assistant sends questions and relevant book details to your local model server.' : ai.configured ? 'Your books are stored on the Mac mini. Your accountant assistant sends questions and relevant book details to Anthropic.' : 'Your books are stored on the Mac mini. Your accountant assistant is off.'}</dd>
+        <dt>Assistant privacy</dt><dd>${!ai ? 'Loading assistant status…' : !ai.configured ? 'Your books are stored on the Mac mini. Your accountant assistant is off.' :
+          'Your books are stored on the Mac mini. Your accountant assistant sends questions and relevant book details to ' +
+          (ai.provider === 'local' ? 'your local model server.' : ai.provider === 'vllm' ? 'your vLLM Remote server.' : 'Anthropic.')}</dd>
         <dt>Method</dt><dd>Cash basis. Statements are the source of truth: each one is checked against the bank's own totals when it is imported.</dd>
       </dl>
       <div class="card-actions left"><button class="btn" onClick=${async () => { if (await confirmDialog({ title: 'Quit Nexgen_accounting?', body: 'The app stops and this page will no longer load until you open Nexgen_accounting again. Your data is saved.', confirmLabel: 'Quit' })) { await guard(() => api('/quit', { method: 'POST' })); toast('Nexgen_accounting has stopped. You can close this tab.'); } }}>Quit the app</button></div>

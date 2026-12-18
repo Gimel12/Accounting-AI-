@@ -65,11 +65,31 @@ Client chat sends the question, recent conversation, and a read-only summary of 
 
 Assignments are scoped to a client login and a business. The server checks access, the assignment revision and tool permissions on every run. The client cannot select another provider or computer, add API keys or configure connectors. The administrator’s own **Agents** page includes private profiles, connectors and browser settings.
 
-### Optional second local provider
+### vLLM Remote
+
+**Agents → Agent settings → Model → vLLM Remote** shows the chat models currently served by a separate vLLM machine. Select a model and click **Save model**. The refresh button checks the server immediately. Each client default, managed agent and personal **My assistant** selection remains independent. Loading another model on the server never changes an assignment automatically.
+
+To connect a server, put `vllm-connection.json` in the private service data directory, readable only by the service account. For example, a private service listening on loopback can use the following configuration.
+
+```json
+{"baseUrl":"http://127.0.0.1:8000/v1","maxTokens":8192,"temperature":0.6}
+```
+
+Use HTTPS or an encrypted private network for remote access. The optional `model` setting sorts a preferred served ID first. Only enable `qwenThinkingOff` for a Qwen4 template that supports `reasoning_effort: off`. This is a server setting. Leave secrets out of the JSON.
+
+For an authenticated server, run the following as the accounting service account with the service's master key configuration. Supply the credential through standard input from your secret store.
+
+```sh
+node server/pair-vllm.js --data "$ACCOUNTING_DATA" < "$VLLM_SECRET_FILE"
+```
+
+The command checks the model list and encrypts the token in the provider store, bound to the configured address. Repeat when rotating the credential or changing the endpoint. Restart Accounting after setup. The catalog refreshes on demand, with a short cache and a manual refresh. The server only runs inference when a task uses this provider.
+
+### Optional Ollama provider
 
 To use a separate Ollama host alongside an existing vLLM service, the operator can install `ollama-connection.json` in the private service data directory with `baseUrl` (the workstation origin or its `/v1` URL), `model` (preferred installed model), `temperature`, `maxTokens` and `context`. Restrict this file to the service account. Keep the runtime on a trusted private network. Restart Accounting and select **Client access → AI providers → Local · Ollama → Refresh models**. This connection has no key entry. It uses the workstation’s native catalog and chat routes. Accounting does not install models or start a model runtime.
 
-Each agent uses its assigned provider. A failed connection never silently switches a task to another model. The provider list checks local reachability when both runtimes are configured. Web searches from either local provider send the public query to Exa.
+Each agent uses its assigned provider. A failed connection never silently switches a task to another model. Web searches from local providers and vLLM Remote send the public query to Exa.
 
 ### Start using chat
 

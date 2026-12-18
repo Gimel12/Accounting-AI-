@@ -4,11 +4,12 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ollamaConnection, ollamaChat, installedModels } from './agent-ollama.js';
+import { vllmConnection, vllmPayload } from './agent-vllm.js';
 import { agentStep } from './agent-model.js';
 import { readAgentStream } from './agent-stream.js';
 import { DATA_DIR } from './config.js';
 
-const LABELS = { xai: 'xAI / Grok', openai: 'OpenAI', anthropic: 'Anthropic / Claude', local: 'Local model', ollama: 'Local · Ollama' };
+const LABELS = { xai: 'xAI / Grok', openai: 'OpenAI', anthropic: 'Anthropic / Claude', local: 'Local model', ollama: 'Local · Ollama', vllm: 'vLLM Remote' };
 const ORIGINS = { xai: 'https://api.x.ai/v1', openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com/v1' };
 const STANDARD = ['low', 'medium', 'high'];
 const EXTENDED = [...STANDARD, 'xhigh'];
@@ -52,6 +53,10 @@ function chatModel(provider, row) {
   const modalities = row.output_modalities || row.architecture?.output_modalities;
   if (Array.isArray(modalities) && modalities.length && modalities.every(m => typeof m === 'string') && !modalities.some(m => /text/i.test(m))) return false;
   const endpoints = endpointSupport(row);
+  if (provider === 'vllm') {
+    if (endpoints.length) return endpoints.some(e => /(?:^|\/)chat\/completions$/.test(e));
+    return !/(?:embed|rerank|whisper|reward[-_]?model)/i.test(id) && id === id.trim();
+  }
   if (endpoints.length) return endpoints.some(e => /(?:^|\/)(?:responses|messages|chat\/completions)$/.test(e));
   // Bare model-list responses contain no per-model endpoint information. Exclude specialized
   // generators, encoders, tools and legacy completion-only models; keep new text-model aliases.
@@ -78,7 +83,7 @@ function effortOptions(provider, row, runtime) {
     if (/^claude-sonnet-4-6/.test(id)) return STANDARD;
     return [];
   }
-  if (provider === 'ollama') return [];
+  if (provider === 'ollama' || provider === 'vllm') return [];
   if (provider === 'local') return runtime === 'vllm' && /(?:^|\/)qwen3\.8(?:-|$)/.test(id) ? ['low', 'medium', 'xhigh'] : [];
   if (provider === 'xai') {
     if (/^grok-(?:4\.[67](?:-|$)|4\.20-multi-agent)/.test(id)) return EXTENDED;
@@ -102,6 +107,10 @@ function effortOptions(provider, row, runtime) {
 function modelInfo(provider, row, runtime) {
   const efforts = effortOptions(provider, row, runtime);
   const info = { id: row.id, label: String(row.display_name || row.id).slice(0, 250), efforts, defaultEffort: null };
+  if (provider === 'vllm') {
+    if (Number.isSafeInteger(row.max_model_len) && row.max_model_len >= 128) info.context = row.max_model_len;
+    if (!row.display_name) info.label = row.id.replace(/^qwen([\d.]+)-(\d+)b-a(\d+)b-uncensored-fp8$/i, 'Qwen$1 $2B A$3B · Uncensored FP8');
+  }
   if (provider === 'anthropic') {
     info.adaptive = row.capabilities?.thinking?.types?.adaptive?.supported ?? /^claude-(?:fable|mythos|opus|sonnet)-(?:5|4-[678])/.test(row.id);
     info.maxOutputTokens = Number.isSafeInteger(row.max_tokens) && row.max_tokens > 0 ? row.max_tokens : (/^claude-(?:2|3-)/.test(row.id) ? 4096 : 12000);
@@ -124,8 +133,9 @@ function responseText(response) {
 export function createAiProviderService({ directory = DATA_DIR, transport = fetch, env = process.env } = {}) {
   const local = localSettings(env);
   const ollama = ollamaConnection(directory);
-  const base = { ...ORIGINS, local: local.base, ollama: ollama?.base };
-  const isLocal = id => id === 'local' || id === 'ollama';
+  const vllm = vllmConnection(directory);
+  const base = { ...ORIGINS, local: local.base, ollama: ollama?.base, vllm: vllm?.base };
+  const isLocal = id => ['local', 'ollama', 'vllm'].includes(id);
   const filename = join(directory, 'provider-settings.sqlite');
   closeSync(openSync(filename, 'a', 0o600));
   chmodSync(filename, 0o600);
@@ -153,7 +163,8 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     if (bytes.length !== 32) problem(503, 'The protected credential store is unavailable. Contact your accountant.');
     return bytes;
   }
-  const context = (scope, provider) => Buffer.from('Nexgen_accounting:provider:' + scope + ':' + provider);
+  const context = (scope, provider) => Buffer.from('Nexgen_accounting:provider:' + scope + ':' + provider +
+    (provider === 'vllm' ? ':' + base.vllm : ''));
   function seal(key, scope, provider) {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', masterKey(true), iv);
@@ -177,15 +188,51 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     VALUES(?,?,?,?,?,1) ON CONFLICT(scope,provider) DO UPDATE SET credential=excluded.credential,
     models=excluded.models,scanned=excluded.scanned,version=providers.version+1`);
   function effective(provider, userId) {
+    if (provider === 'vllm') return read.get(0, provider);
     const scoped = userId ? read.get(userId, provider) : undefined;
     return scoped?.credential ? scoped : read.get(0, provider);
   }
-  // Where two local runtimes are configured, distinguish an offline host
-  // from a saved catalog. A probe never sends a credential or performs inference.
-  const probes=new Map();
+  const probes = new Map();
+  // Discover the actual served names, including aliases, even when Ollama
+  // isn't configured. Only the operator CLI can set/rotate the shared key.
+  async function refreshVllm(pairingKey) {
+    if (!vllm) problem(400, 'vLLM Remote is not configured.');
+    const previous = read.get(0, 'vllm');
+    const key = pairingKey ?? unseal(previous);
+    const models = await discover('vllm', key);
+    const catalog = JSON.stringify(models);
+    if (key && catalog.includes(key)) problem(502, 'vLLM Remote returned an invalid catalog.');
+    if (read.get(0, 'vllm')?.version !== previous?.version) problem(409, 'The model list changed. Refresh and try again.');
+    if (pairingKey || previous?.models !== catalog) {
+      const credential = pairingKey ? seal(key, 0, 'vllm') : previous?.credential || '';
+      save.run(0, 'vllm', credential, catalog, new Date().toISOString());
+    }
+    return models;
+  }
+  async function pairVllm(key) {
+    if (typeof key !== 'string' || !/^[\x21-\x7e]{8,1024}$/.test(key)) problem(400, 'Invalid vLLM credential.');
+    const models = await refreshVllm(key);
+    probes.delete('vllm');
+    return models;
+  }
+  function probeVllm(force = false) {
+    const cached = probes.get('vllm');
+    if (cached?.pending || (!force && cached?.until > Date.now())) return cached.done;
+    const state = {pending:true};
+    state.done = refreshVllm().then(models => {
+      state.installed = new Set(models.map(model => model.id));
+    }, err => {
+      state.offline = true;
+      throw err;
+    }).finally(() => {
+      state.pending = false;
+      state.until = Date.now() + (state.offline ? 5000 : 15000);
+    });
+    probes.set('vllm', state);
+    return state.done;
+  }
   async function checkLocalHosts() {
-    if (!ollama) return;
-    await Promise.all(['ollama','local'].filter(id=>base[id]).map(id=>{
+    const checks = (ollama ? ['ollama','local'] : []).filter(id=>base[id]).map(id=>{
       const existing=probes.get(id);
       if (existing?.until>Date.now()) return existing.done;
       const check={until:Date.now()+60000};
@@ -196,7 +243,9 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
         },e=>{check.offline=![401,403].includes(e.upstreamStatus);});
       probes.set(id,check);
       return check.done;
-    }));
+    });
+    if (vllm) checks.push(probeVllm().catch(() => {}));
+    await Promise.all(checks);
   }
   const probe=id=>probes.get(id)?.until>Date.now() ? probes.get(id) : null;
   const offline=(id,model)=>{
@@ -204,14 +253,14 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     return !!(status?.offline || (status?.installed && (model ? !status.installed.has(model) : !status.installed.size)));
   };
   function settings(userId) {
-    return { providers: Object.entries(LABELS).filter(([id])=>id!=='ollama' || ollama).map(([id, label]) => {
+    return { providers: Object.entries(LABELS).filter(([id])=>(id!=='ollama' || ollama) && (id!=='vllm' || vllm)).map(([id, label]) => {
       if (id==='local' && ollama) label='Local · '+(local.runtime==='vllm'?'vLLM':'OpenAI compatible');
       const row = effective(id, userId);
-      const keySaved = !!read.get(userId || 0, id)?.credential;
+      const keySaved = id !== 'vllm' && !!read.get(userId || 0, id)?.credential;
       const configured = isLocal(id) ? !!base[id] : !!row?.credential;
       const installed=probe(id)?.installed;
-      return { id, label, configured, keySaved, ...(installed?.size===0 ? {empty:true} : offline(id)?{offline:true}:{}), keySource: row?.credential ? (row.scope ? 'client' : 'shared') : null,
-        models: configured && row ? JSON.parse(row.models).filter(m=>!installed || installed.has(m.id)).map(({id,label,efforts,defaultEffort,chatCompletions}) =>
+      return { id, label, configured, keySaved, ...(installed?.size===0 ? {empty:true} : offline(id)?{offline:true}:{}), keySource: id !== 'vllm' && row?.credential ? (row.scope ? 'client' : 'shared') : null,
+        models: configured && row && !(id === 'vllm' && offline(id)) ? JSON.parse(row.models).filter(m=>!installed || installed.has(m.id)).map(({id,label,efforts,defaultEffort,chatCompletions}) =>
           ({id,label,efforts,defaultEffort,...(chatCompletions ? {agents:false} : {})})) : [], updatedAt: row?.scanned || null };
     }) };
   }
@@ -227,6 +276,9 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     return { provider, model: model.id, ...(effort ? { effort } : {}) };
   }
   async function request(provider, key, path, { payload, signal, onDelta, timeout = 20000 } = {}) {
+    // A transient outage should fail inference without invalidating a saved
+    // selection or changing the revision of its scheduled tasks.
+    if (provider === 'vllm' && payload && offline(provider, payload.model)) problem(503, 'vLLM Remote is unavailable. Refresh the model list and try again.');
     if (!base[provider]) problem(400, 'The local AI service address has not been configured.');
     const headers = provider === 'anthropic' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : key ? { Authorization: 'Bearer ' + key } : {};
     if (payload) headers['Content-Type'] = 'application/json';
@@ -272,7 +324,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
       if (visited.has(path) || visited.size >= 20) problem(502, 'The provider returned an invalid model catalog.');
       visited.add(path);
       let page;
-      try { page = await request(provider, key, path); }
+      try { page = await request(provider, key, path, provider === 'vllm' ? {timeout:4000} : {}); }
       catch (err) {
         if (provider === 'xai' && path === '/language-models' && [401,403,404,405].includes(err.upstreamStatus)) {
           path = '/models';
@@ -280,19 +332,25 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
         }
         throw err;
       }
-      const rows = provider==='ollama' ? installedModels(page) : path === '/language-models' ? page.models : page.data;
+      const rows = provider==='ollama' ? installedModels(page) : path === '/language-models' ? page?.models : page?.data;
       if (!Array.isArray(rows)) problem(502, 'The provider returned an invalid model catalog.');
       for (const row of rows) if (chatModel(provider, row)) found.set(row.id, modelInfo(provider, row, local.runtime));
       path = provider === 'anthropic' && page.has_more && page.last_id ? '/models?limit=1000&after_id=' + encodeURIComponent(page.last_id) : null;
     }
-    if (!found.size) problem(400, provider==='ollama' ? 'Ollama is online with no compatible local models. Refresh after installing a model with tool support.' : 'The provider returned no compatible text models.');
-    const preferred = (provider==='ollama' ? ollama : local).preferredModel;
+    if (!found.size && provider !== 'vllm') problem(400, provider==='ollama' ? 'Ollama is online with no compatible local models. Refresh after installing a model with tool support.' : 'The provider returned no compatible text models.');
+    const preferred = (provider==='ollama' ? ollama : provider==='vllm' ? vllm : local).preferredModel;
     return [...found.values()].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || a.label.localeCompare(b.label));
   }
   async function update(provider, body, userId, recheck = () => {}) {
     knownProvider(provider);
     const action = body?.action;
     if (!['save-key', 'remove-key', 'refresh', 'test'].includes(action)) problem(400, 'Choose a supported provider action.');
+    if (provider === 'vllm') {
+      if (!vllm || !['refresh','test'].includes(action)) problem(400, 'vLLM Remote uses the operator’s connection.');
+      await probeVllm(true);
+      recheck();
+      return settings(userId);
+    }
     if (provider==='ollama' && (!ollama || !['refresh','test'].includes(action))) problem(400, 'Ollama uses the operator’s local connection.');
     const inputKey = typeof body.key === 'string' ? body.key.trim() : '';
     if (action === 'save-key' && (inputKey.length < 8 || inputKey.length > 1024 || /[^\x21-\x7e]/.test(inputKey))) problem(400, 'Enter a valid provider API key.');
@@ -317,18 +375,24 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     save.run(target, provider, encrypted, JSON.stringify(models), new Date().toISOString());
     return settings(userId);
   }
-  function localCompletion({ model, effort, messages, tools, key, signal }) {
-    return request('local', key, '/chat/completions', { signal, timeout: 180000, payload: {
-      model, messages, max_tokens: local.maxTokens, temperature: local.temperature,
+  function localCompletion({ provider, model, effort, messages, tools, key, signal, details }) {
+    const config = provider === 'vllm' ? vllm : local;
+    const body = {
+      model, messages, max_tokens: config.maxTokens, temperature: config.temperature,
       ...(effort ? { reasoning_effort: effort } : {}),
       ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
-    } });
+    };
+    const payload = provider === 'vllm' ? vllmPayload(vllm, body, details) : body;
+    return request(provider, key, '/chat/completions', { signal, timeout: 180000, payload });
   }
   // Only the accountant's server-side assistant supplies a tool catalog. Client chats remain text-only.
-  async function localAccountantModel({ model, effort, messages, tools, signal }) {
-    validated({ provider: 'local', model, effort });
-    const key = unseal(effective('local'));
-    const result = await localCompletion({ model, effort, messages, tools, signal, key });
+  async function localAccountantModel({ provider = 'local', model, effort, messages, tools, signal }) {
+    if (!['local','vllm'].includes(provider)) problem(400, 'Choose a local assistant provider.');
+    validated({ provider, model, effort });
+    const record = effective(provider);
+    const key = unseal(record);
+    const details = JSON.parse(record.models).find(m => m.id === model);
+    const result = await localCompletion({ provider, model, effort, messages, tools, signal, key, details });
     if (key && JSON.stringify(result?.choices || []).includes(key)) problem(502, 'The local model returned an unusable response.');
     return result;
   }
@@ -346,7 +410,8 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
       const conversation = system ? [{ role: 'system', content: system }, ...history] : history;
       const result = provider==='ollama'
         ? await ollamaChat(ollama,{model,messages:conversation},payload=>request(provider,'','/api/chat',{payload,signal,timeout:180000}))
-        : await localCompletion({ model, effort, messages: conversation, key, signal });
+        : await localCompletion({ provider, model, effort, messages: conversation, key, signal, details });
+      if (key && JSON.stringify(result?.choices || []).includes(key)) problem(502, 'The local model returned an unusable response.');
       text = result.choices?.[0]?.message?.content;
     } else if (provider === 'anthropic') {
       const result = await request(provider, key, '/messages', { signal, timeout: 180000, payload: {
@@ -397,11 +462,12 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
       options.onDelta(text);
       options.signal?.throwIfAborted();
     });
-    const step = await agentStep({ ...options, onDelta, provider:provider==='ollama'?'local':provider,
-      local:provider==='ollama'?ollama:local, details, request: async (path, payload, signal, notify) => {
+    const step = await agentStep({ ...options, onDelta, provider:isLocal(provider)?'local':provider,
+      local:provider==='ollama'?ollama:provider==='vllm'?vllm:local, details, request: async (path, payload, signal, notify) => {
         if (provider==='ollama') return ollamaChat(ollama,payload,body=>request(provider,'','/api/chat',
           {payload:body,signal,onDelta:notify,timeout:240000}));
-        const result = await request(provider, key, path, { payload, signal, onDelta:notify, timeout:90000 });
+        if (provider === 'vllm') payload = vllmPayload(vllm, payload, details);
+        const result = await request(provider, key, path, { payload, signal, onDelta:notify, timeout:provider==='vllm'?240000:90000 });
         if (key && JSON.stringify(result).includes(key)) problem(502, 'The provider returned an unusable response.');
         return result;
       } });
@@ -409,7 +475,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     if (!published && step.text && !step.calls.length && !step.paused) onDelta?.(step.text);
     return step;
   }
-  return { settings, checkLocalHosts, offline, validated, update, complete, localAccountantModel, agent, agentConnection, close: () => db.close() };
+  return { settings, pairVllm, checkLocalHosts, offline, validated, update, complete, localAccountantModel, agent, agentConnection, close: () => db.close() };
 }
 
 let singleton;

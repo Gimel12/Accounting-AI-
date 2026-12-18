@@ -51,6 +51,10 @@ atomic(() => {
   if (!access.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'must_change_password')) {
     access.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   }
+  // Existing personal selections always referred to the original local server.
+  if (!access.prepare('PRAGMA table_info(accountant_ai_preferences)').all().some(c => c.name === 'provider')) {
+    access.exec("ALTER TABLE accountant_ai_preferences ADD COLUMN provider TEXT NOT NULL DEFAULT 'local' CHECK(provider IN ('local','vllm'))");
+  }
 });
 const usersById = (id) => access.prepare('SELECT * FROM users WHERE id=?').get(id);
 const usersByName = (name) => access.prepare('SELECT * FROM users WHERE username=?').get(name);
@@ -401,7 +405,7 @@ function accountantId(user) {
   return user.id;
 }
 export function ownLocalAssistant(user) {
-  return access.prepare('SELECT model,effort FROM accountant_ai_preferences WHERE user_id=?').get(accountantId(user)) || null;
+  return access.prepare('SELECT provider,model,effort FROM accountant_ai_preferences WHERE user_id=?').get(accountantId(user)) || null;
 }
 export function setOwnLocalAssistant(user, selection) {
   const id = accountantId(user);
@@ -409,6 +413,7 @@ export function setOwnLocalAssistant(user, selection) {
     access.prepare('DELETE FROM accountant_ai_preferences WHERE user_id=?').run(id);
     return;
   }
-  access.prepare('INSERT INTO accountant_ai_preferences(user_id,model,effort) VALUES(?,?,?) ' +
-    'ON CONFLICT(user_id) DO UPDATE SET model=excluded.model,effort=excluded.effort').run(id, selection.model, selection.effort ?? null);
+  access.prepare('INSERT INTO accountant_ai_preferences(user_id,provider,model,effort) VALUES(?,?,?,?) ' +
+    'ON CONFLICT(user_id) DO UPDATE SET provider=excluded.provider,model=excluded.model,effort=excluded.effort')
+    .run(id, selection.provider, selection.model, selection.effort ?? null);
 }

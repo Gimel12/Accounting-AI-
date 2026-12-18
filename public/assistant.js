@@ -37,8 +37,11 @@ export function useAssistant(userId) {
 const KEYS_URL = 'https://console.anthropic.com/settings/keys';
 const PRIVACY = 'Claude processes your questions and the bookkeeping details the assistant looks up to answer them.';
 const LOCAL_PRIVACY = 'Your local model server processes your questions and the bookkeeping details the assistant looks up.';
-const assistantModelLabel = s => s.provider === 'local'
-  ? ['Local', s.modelName || s.model, s.effort ? s.effort + ' reasoning' : 'Provider default reasoning'].join(' · ')
+const REMOTE_PRIVACY = 'Your configured vLLM Remote server processes your questions and the bookkeeping details the assistant looks up.';
+const isSelfHosted = provider => provider === 'local' || provider === 'vllm';
+const serverLabel = provider => provider === 'vllm' ? 'vLLM Remote' : 'Local';
+const assistantModelLabel = s => isSelfHosted(s.provider)
+  ? [serverLabel(s.provider), s.modelName || s.model, s.effort ? s.effort + ' reasoning' : 'Provider default reasoning'].join(' · ')
   : 'Claude · ' + (s.modelName || s.model || 'Default model');
 
 function KeyForm({ userId, label = 'Save key', onSaved }) {
@@ -112,30 +115,44 @@ export function AssistantSettings({ userId }) {
     let live = true;
     api('/assistant/preferences').then(p=>{
       if (!live) return;
-      setSaved(p); setProvider(p.provider); setModel(p.provider === 'local' ? p.model : ''); setEffort(p.provider === 'local' ? p.effort || '' : ''); setError('');
+      setSaved(p); setProvider(p.provider); setModel(isSelfHosted(p.provider) ? p.model : ''); setEffort(isSelfHosted(p.provider) ? p.effort || '' : ''); setError('');
     }).catch(e=>{if(live)setError(e.message);});
     return ()=>{live=false;};
   }, [userId,attempt]);
-  const local = provider === 'local';
-  const choices = saved?.localModels || [];
+  const local = isSelfHosted(provider);
+  const remote = provider === 'vllm';
+  const modelsFor = id => (id === 'vllm' ? saved?.vllm?.models : saved?.localModels) || [];
+  const choices = modelsFor(provider);
   const picked = choices.find(m=>m.id===model);
   const dirty = !!saved && (provider !== saved.provider || (local && (model !== saved.model || effort !== (saved.effort || ''))));
   const choose = value => {
     setProvider(value); setError(''); setNotice('');
-    if (value === 'local' && !model) { setModel(choices[0]?.id || ''); setEffort(''); }
+    const models = isSelfHosted(value) ? modelsFor(value) : [];
+    const restore = value === saved.provider && models.some(m=>m.id === saved.model);
+    setModel(restore ? saved.model : models.length === 1 ? models[0].id : '');
+    setEffort(restore ? saved.effort || '' : '');
   };
   const scan = async () => {
     if (busy) return;
     setBusy('scan');setError('');setNotice('');
     try {
-      const result = await api('/ai/providers/local',{method:'POST',body:{action:'refresh'}});
-      const models = result.providers.find(p=>p.id==='local')?.models || [];
-      setSaved(p=>({...p,localModels:models}));
+      const result = await api('/ai/providers/'+provider,{method:'POST',body:{action:'refresh'}});
+      const host = result.providers.find(p=>p.id===provider);
+      const models = host?.offline || host?.empty ? [] : host?.models || [];
+      setSaved(p=>remote ? {...p,vllm:{...host,models}} : {...p,localModels:models});
       const match = models.find(m=>m.id===model);
-      if (!match) {setModel(models[0]?.id || '');setEffort('');}
-      else if (effort && !match.efforts.includes(effort)) setEffort('');
-      setNotice('Local model list refreshed.');
-    }catch(e){setError(e.message);}finally{setBusy('');}
+      if (!model && models.length === 1) setModel(models[0].id);
+      if (effort && !match?.efforts.includes(effort)) setEffort('');
+      await refreshAssistant(userId);
+      if (host?.offline) setError(serverLabel(provider)+' is offline. Check the server and refresh again.');
+      else if (models.length) setNotice(serverLabel(provider)+' model list refreshed.');
+    } catch (e) {
+      setError(e.message);
+      if (remote) {
+        setSaved(p=>({...p,vllm:{offline:true,models:[]}}));
+        await refreshAssistant(userId);
+      }
+    } finally { setBusy(''); }
   };
   const save = async () => {
     if (busy || !provider || (local && !picked)) return;
@@ -147,30 +164,34 @@ export function AssistantSettings({ userId }) {
       setNotice(effective ? 'Assistant settings saved.' : 'Settings saved. Reload to refresh the assistant status.');
     }catch(e){setError(e.message);}finally{setBusy('');}
   };
-  const claude = status?.claude || (status?.provider !== 'local' ? status : null);
+  const claude = status?.claude || (!isSelfHosted(status?.provider) ? status : null);
   return html`<section id="assistant-settings" class="card my-assistant" aria-labelledby="my-assistant-heading">
     <div class="my-assistant-head"><div><h3 id="my-assistant-heading">My assistant</h3>
       <p class="muted">Choose the model for your accountant chat. It can read and update the books in your current business.</p></div>
       ${status && html`<span class=${status.configured ? 'badge ok' : 'badge'}>${status.configured ? 'On' : 'Off'}</span>`}
     </div>
     ${status && html`<p class="my-assistant-current" aria-label="Active accountant assistant"><${Icon} name="sparkle" size=${14}/>
-      <span><b>Currently using</b> ${status.configured ? assistantModelLabel(status) : status.provider === 'local' ? 'Local model unavailable' : 'Claude · connection required'}</span></p>`}
+      <span><b>Currently using</b> ${status.configured ? assistantModelLabel(status) : isSelfHosted(status.provider) ? serverLabel(status.provider)+' model unavailable' : 'Claude · connection required'}</span></p>`}
     ${!saved && !error && html`<p class="muted" role="status">Loading assistant settings…</p>`}
     ${saved && html`<div class="my-assistant-fields">
       <${Field} label="Provider"><select aria-label="Provider" disabled=${!!busy} value=${provider} onChange=${e=>choose(e.target.value)}>
-        <option value="anthropic">Anthropic · Claude</option><option value="local">Local model</option></select><//>
+        <option value="anthropic">Anthropic · Claude</option><option value="local">Local model</option>
+        ${(saved.vllm || remote) && html`<option disabled=${!saved.vllm} value="vllm">vLLM Remote</option>`}</select><//>
       ${local && html`<${Field} label="Model"><select aria-label="Model" disabled=${!!busy || !choices.length} value=${model} onChange=${e=>{setModel(e.target.value);setEffort('');setNotice('');setError('');}}>
-        ${!choices.length && html`<option value="">No local models available</option>`}
-        ${model && !picked && html`<option value=${model}>${model} (unavailable)</option>`}
+        ${!model && html`<option value="">${choices.length ? 'Choose a model' : 'No models available'}</option>`}
+        ${model && !picked && html`<option disabled value=${model}>${model} (unavailable)</option>`}
         ${choices.map(m=>html`<option key=${m.id} value=${m.id}>${m.label || m.id}</option>`)}</select><//>
         ${picked?.efforts?.length > 0 && html`<${Field} label="Reasoning effort"><select aria-label="Reasoning effort" disabled=${!!busy} value=${effort} onChange=${e=>{setEffort(e.target.value);setNotice('');}}>
           <option value="">Provider default${picked.defaultEffort ? ' · '+picked.defaultEffort : ''}</option>
           ${picked.efforts.map(level=>html`<option key=${level} value=${level}>${level}</option>`)}</select><//>`}`}
     </div>
-    <p class="muted small">${local ? LOCAL_PRIVACY : PRIVACY}</p>
-    ${local && !choices.length && html`<p class="muted small">Refresh the local model list to discover models on your server.</p>`}
+    <p class="muted small">${remote ? REMOTE_PRIVACY : local ? LOCAL_PRIVACY : PRIVACY}</p>
+    ${local && !choices.length && html`<p class="muted small">${remote && !saved.vllm ? 'vLLM Remote is no longer configured. Choose another provider.' :
+      remote && saved.vllm.offline ? 'vLLM Remote is offline. Refresh when the server is available.' :
+      remote && saved.vllm.empty ? 'No models are loaded on vLLM Remote. Load a model on the server and refresh.' :
+      'Refresh to discover models on your server.'}</p>`}
     <div class="my-assistant-actions"><button class="btn primary" disabled=${!!busy || (local && !picked)} onClick=${save}>${busy === 'save' ? 'Saving…' : 'Save assistant settings'}</button>
-      ${local && html`<button class="btn" disabled=${!!busy} onClick=${scan}><${Icon} name="refresh" size=${14}/>${busy === 'scan' ? 'Refreshing…' : 'Refresh local models'}</button>`}
+      ${local && (!remote || saved.vllm) && html`<button class="btn" disabled=${!!busy} onClick=${scan}><${Icon} name="refresh" size=${14}/>${busy === 'scan' ? 'Refreshing…' : remote ? 'Refresh vLLM models' : 'Refresh local models'}</button>`}
       ${dirty && !busy && html`<span class="muted small">Unsaved selection</span>`}
     </div>
     ${!local && claude && html`<${ClaudeConnection} settings=${claude} userId=${userId}/>`}`}
@@ -458,9 +479,9 @@ export function Assistant({ ctx, route, open, setOpen }) {
       ${!settings ? html`<div class="ai-empty muted">Loading…</div>` : !ready ? html`<div class="ai-setup">
         <span class="ai-mark lg"><${Icon} name="sparkle" size=${22} /></span>
         <h3>Set up your assistant</h3>
-        <p>${settings.provider === 'local' ? 'Check the selected model and its connection in My assistant.' : 'Choose a local model or connect your Claude account in My assistant.'}</p>
+        <p>${isSelfHosted(settings.provider) ? 'Check the selected model and its connection in My assistant.' : 'Choose a model or connect your Claude account in My assistant.'}</p>
         <a class="btn primary" href=${href(bid,'settings',{section:'assistant'})} onClick=${()=>setOpen(false)}>Open My assistant settings</a>
-        ${settings.provider !== 'local' && html`<details class="my-assistant-connection"><summary>Connect Claude here</summary><${KeyForm} userId=${ctx.user.id} label="Connect Claude" /></details>`}
+        ${!isSelfHosted(settings.provider) && html`<details class="my-assistant-connection"><summary>Connect Claude here</summary><${KeyForm} userId=${ctx.user.id} label="Connect Claude" /></details>`}
       </div>` : empty ? html`<div class="ai-empty">
         <span class="ai-mark lg"><${Icon} name="sparkle" size=${22} /></span>
         <h3>What would you like to know or change?</h3>

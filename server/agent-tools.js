@@ -115,7 +115,7 @@ export function agentTools(options) {
   }
   add('search_web','Research current public information. Provide a short public query with no client details.',object({query:str}),async input=>{
     const query = clean(input.query,500,'a search query');
-    const local = ['local','ollama'].includes(selection.provider);
+    const local = ['local','ollama','vllm'].includes(selection.provider);
     await approve('Search the web',local ? 'Exa Search' : selection.provider,{query},'search');
     let result;
     try { result=local ? await searchExa(query,signal,recheck) : await searchProvider(options,query); }

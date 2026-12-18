@@ -481,7 +481,7 @@ export function Agents({ctx}) {
         ${noModel && computers.length>0 && html`<button class="ag-setup" onClick=${()=>prepare(computers[0][0],draft)}>
           ${icon('desktop',18)}<span><b>Use ${computers[0][2]}</b><small>Use the Chat menu to choose a computer.</small></span>${icon('right',16)}</button>`}
         ${noModel && !computers.length && html`<button class="ag-setup" onClick=${()=>setModal('model')}>
-          ${icon('sparkle',18)}<span><b>Connect OpenAI or Claude</b>
+          ${icon('sparkle',18)}<span><b>Choose a chat model</b>
           <small>Book summaries, web search and the browser work now.</small></span>${icon('right',16)}</button>`}
         ${unavailable&&data.turns.length>0&&html`<div class="ag-unavailable" role="status">${icon('info',17)}<span>This conversation is read-only. ${contact}</span></div>`}
         ${(!unavailable||job)&&html`<form class="ag-compose" onSubmit=${e=>{e.preventDefault();send();}}>
@@ -510,7 +510,7 @@ export function Agents({ctx}) {
           remote?(recipient?html`<span>${auto?'Only this task goes to':'Confirm before sending this task to'} <bdi>${recipient.name}</bdi>. Leave out private details. Review actions in ${service(mode)}.</span>`:
             'This computer is unavailable. Choose another tool or reconnect in Agent settings.'):
           html`${model&&html`<button onClick=${()=>setModal('model')}>${providerNames[model.provider]} · ${model.model} ${icon('down',11)}</button>`}
-            ${model&&html`<span>${books?'Recent chat and requested book data go to the model.':'Recent chat goes to the model.'} </span>`}
+            ${model&&html`<span>${books?'Recent chat and requested book data go to':'Recent chat goes to'} ${model.provider==='vllm'?'the remote server. Web queries go to Exa.':'the model.'} </span>`}
             ${data.remaining!=null?data.remaining+' left today · ':''}Leave out passwords and tax IDs.`}</div>`}
       </div>
     </div>

@@ -225,7 +225,7 @@ async function ollama(events, emit) {
 export async function readAgentStream(provider, body, key, signal, onDelta) {
   const emit = protectedText(key, onDelta);
   const events = frames(body, provider === 'ollama', signal);
-  const decode = provider === 'ollama' ? ollama : provider === 'local' ? chatCompletions :
+  const decode = provider === 'ollama' ? ollama : ['local', 'vllm'].includes(provider) ? chatCompletions :
     provider === 'anthropic' ? messages : responses;
   const result = await decode(events, emit);
   signal.throwIfAborted();

@@ -1,5 +1,5 @@
 import { html, useRef, useState, Icon, Modal, Field, href, confirmDialog } from './lib.js';
-import { useCatalog, ProviderList, providerNames } from './ai-providers.js';
+import { useCatalog, ProviderList, providerNames, modelLabel, vllmHint } from './ai-providers.js';
 import { GrokPanel } from './agent-grok.js';
 import { HermesPanel } from './agent-hermes.js';
 
@@ -15,31 +15,65 @@ function ClientModel({ data: { selection, remaining } }) {
       <div class="ags-quota">${remaining == null ? 'Unlimited messages' : remaining + (remaining === 1 ? ' message left today' : ' messages left today')}</div></div>`
       : html`<p>No model has been assigned to your login yet.</p>`}
     <p>Your accountant manages the model and daily allowance for your login.</p>
+    ${selection?.provider === 'vllm' && html`<p>The remote server receives chat and requested data. Public web queries go to Exa, including in Auto.</p>`}
     ${['local','ollama'].includes(selection?.provider) && html`<p>Your local server processes messages. Public web queries go to Exa, including in Auto.</p>`}
+  </div>`;
+}
+
+function RemoteChoice({ provider, active, model, choose, busy, checking, reload }) {
+  const offline = provider.offline || !provider.configured;
+  const count = provider.models.length;
+  const available = !offline && count > 0;
+  const status = checking ? 'Checking…' : offline ? 'Offline' : !count ? 'No models' : 'Online';
+  const live = model || (count === 1 ? provider.models[0] : null);
+  return html`<div class="ags-remote" data-active=${active && available}>
+    <button class="ags-remote-pick" type="button" aria-pressed=${active && available}
+      disabled=${busy || checking || !available} onClick=${() => choose('vllm', live?.id || '')}>
+      <span class="ags-icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1M7 17.5h.1M12 6.5h5M12 17.5h5"/></svg></span>
+      <span class="ags-remote-copy" aria-live="polite">
+        <span><b>vLLM Remote</b><small class="ags-state" data-ready=${available}>${status}</small></span>
+        <span>${offline ? 'Check the connection and refresh.' : !count ? 'Waiting for a compatible model.' :
+          live ? modelLabel(live, 'vllm') : count + ' models available'}</span>
+      </span>
+      ${available && html`<${Icon} name=${active ? 'check' : 'right'} size=${16}/>`}
+    </button>
+    <button type="button" class="ags-remote-refresh" aria-label="Refresh vLLM Remote models" title="Refresh models"
+      disabled=${busy || checking} onClick=${reload}><${Icon} name="refresh" size=${17}/></button>
   </div>`;
 }
 
 function AccountantModel({ ctx, data, save, busy, refresh, close, clear }) {
   const catalog = useCatalog();
   const [draft, setDraft] = useState(null);
+  const checking = catalog.loading;
   const modelField = useRef();
   const primary = p => p.id === 'openai' || p.id === 'anthropic';
-  const order = ['openai', 'anthropic', 'xai', 'ollama', 'local'];
+  const order = ['openai', 'anthropic', 'vllm', 'xai', 'ollama', 'local'];
   const providers = order.map(id => catalog.providers?.find(p => p.id === id)).filter(Boolean)
     .map(p=>({...p,models:p.models.filter(m=>m.agents!==false)}));
+  const vllm = providers.find(p => p.id === 'vllm');
+  const others = providers.filter(p => !primary(p) && p !== vllm);
   const ready = p => p?.configured && p.models.length > 0;
   const preferred = draft || data.selection;
-  const selected = providers.find(p => p.id === preferred?.provider) || providers.find(p => primary(p) && ready(p)) || providers.find(ready);
-  const model = selected?.models.find(m => m.id === preferred?.model) || (selected?.models.length === 1 ? selected.models[0] : null);
+  // A catalog refresh can change the loaded model. Keep the saved or draft choice until explicitly replaced.
+  const selected = preferred ? providers.find(p => p.id === preferred.provider) :
+    providers.find(p => p !== vllm && ready(p));
+  const model = preferred?.model ? selected?.models.find(m => m.id === preferred.model) :
+    (selected?.models.length === 1 ? selected.models[0] : null);
+  const unavailable = !!preferred?.model && !model;
   const current = !!model && selected.id === data.selection?.provider && model.id === data.selection.model;
-  const change = (provider, model = '') => { clear(); setDraft({ provider, model }); };
+  const change = (provider, model) => {
+    const choices = providers.find(p => p.id === provider)?.models;
+    clear(); setDraft({ provider, model:model ?? (choices?.length === 1 ? choices[0].id : '') });
+  };
   const submit = e => {
     e.preventDefault();
-    if (model && !current) save('/model', { provider: selected.id, model: model.id }, 'Model saved.');
+    if (!checking && ready(selected) && model && !current) save('/model', { provider: selected.id, model: model.id }, 'Model saved.');
   };
   const setProviders = list => {
     const added = list.find(p => primary(p) && ready(p) && !ready(providers.find(old => p.id === old.id)));
-    if (added && !data.selection) {
+    if (added && !data.selection && !draft) {
       change(added.id);
       requestAnimationFrame(() => {
         modelField.current?.focus({ preventScroll: true });
@@ -52,33 +86,38 @@ function AccountantModel({ ctx, data, save, busy, refresh, close, clear }) {
     <div><h3>Shared API keys</h3>
       <p>Get a key from <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI</a> or <a href="https://platform.claude.com/keys/api-keys" target="_blank" rel="noopener noreferrer">Claude</a> and add it below. Keys here are shared across the practice.</p></div>
     <${ProviderList} catalog=${{ ...catalog, providers: catalog.providers && providers.filter(primary), setProviders }}/>
-    ${!catalog.error && providers.some(p => !primary(p)) && html`<details class="ags-other">
+    ${!catalog.error && others.length > 0 && html`<details class="ags-other">
       <summary>Other providers</summary>
-      <${ProviderList} catalog=${{ ...catalog, providers: providers.filter(p => !primary(p)), setProviders }}/>
+      <${ProviderList} catalog=${{ ...catalog, providers:others, setProviders }}/>
     </details>`}
     <p>For separate keys, choose Edit access under <a href=${href(ctx.bid,'access')} onClick=${close}>Client access</a>.</p>
   </section>`;
   const picker = catalog.providers && !catalog.error && html`<form key="picker" class="ags-stack ags-section" onSubmit=${submit}>
     <h3>Your model for ${ctx.biz.name}</h3>
-    ${providers.some(ready) || selected ? html`<div class="ags-fields">
-      <${Field} label="Provider"><select value=${selected?.id || ''} disabled=${busy} onChange=${e => change(e.target.value)}>
+    ${vllm && html`<${RemoteChoice} provider=${vllm} active=${selected === vllm && !unavailable} model=${selected === vllm && model}
+      choose=${change} busy=${busy} checking=${checking} reload=${() => { clear(); catalog.refreshVllm(); }}/>`}
+    ${providers.some(ready) || preferred ? html`<div class="ags-fields">
+      <${Field} label="Provider"><select value=${preferred?.provider || selected?.id || ''} disabled=${busy || checking} onChange=${e => change(e.target.value)}>
         <option value="" disabled>Choose a provider</option>
+        ${preferred && !selected && html`<option disabled value=${preferred.provider}>${providerNames[preferred.provider] || preferred.provider} (unavailable)</option>`}
         ${providers.map(p => html`<option key=${p.id} value=${p.id}>${p.label}</option>`)}
       </select><//>
-      <${Field} label="Model"><select ref=${modelField} value=${model?.id || ''} disabled=${busy || !ready(selected)} onChange=${e => change(selected.id, e.target.value)}>
-        <option value="" disabled=${!!model}>${!selected || ready(selected) ? 'Choose a model' : 'Connect provider'}</option>
-        ${selected?.models.map(m => html`<option key=${m.id} value=${m.id}>${m.label || m.id}</option>`)}
+      <${Field} label="Model"><select ref=${modelField} value=${preferred?.model || model?.id || ''} disabled=${busy || checking || !ready(selected)} onChange=${e => change(selected.id, e.target.value)}>
+        <option value="" disabled>${!selected || ready(selected) ? 'Choose a model' : selected === vllm ? 'No models available' : 'Connect provider'}</option>
+        ${unavailable && html`<option disabled value=${preferred.model}>${preferred.model} (unavailable)</option>`}
+        ${selected?.models.map(m => html`<option key=${m.id} value=${m.id}>${modelLabel(m, selected.id)}</option>`)}
       </select><//>
-    </div>` : html`<p>After you save a key, choose a model here.</p>`}
-    ${selected && html`<div class="ags-row">
-      <p class="grow">${!ready(selected) ? 'Connect this provider or refresh its models under Shared API keys.' :
+    </div>` : !vllm && html`<p>After you save a key, choose a model here.</p>`}
+    ${(selected || preferred) && html`<div class="ags-row">
+      <p class="grow">${unavailable ? 'This model is unavailable. Refresh or choose a replacement to save.' :
+        selected?.id === 'vllm' ? vllmHint(selected) : !ready(selected) ? 'Connect this provider or refresh its models under Shared API keys.' :
         ['local','ollama'].includes(selected.id) ? 'Your local server processes messages. Public web queries go to Exa, including in Auto.' : 'This provider receives your messages and tool results. Usage charges may apply.'}</p>
-      <button type="submit" class="btn primary" disabled=${busy || !model || current}>
+      <button type="submit" class="btn primary" disabled=${busy || checking || !ready(selected) || !model || current}>
         ${current && html`<${Icon} name="check" size=${15}/>`}${current ? 'In use' : busy ? 'Saving…' : 'Save model'}
       </button>
     </div>`}
   </form>`;
-  return html`<div class="ags-stack">${data.selection ? [picker, keys] : [keys, picker]}</div>`;
+  return html`<div class="ags-stack">${data.selection || vllm ? [picker, keys] : [keys, picker]}</div>`;
 }
 
 function Connections({ ctx, data, save, busy, clear }) {

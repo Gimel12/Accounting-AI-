@@ -43,12 +43,12 @@ function invalidReply() {
   return Object.assign(new Error('The local model returned an invalid tool response. Try again.'), { status: 502 });
 }
 
-export async function askLocalAccountant({ model, effort, system, tools, messages, signal, emit }, send = runLocalAccountantModel) {
+export async function askLocalAccountant({ provider = 'local', model, effort, system, tools, messages, signal, emit }, send = runLocalAccountantModel) {
   const catalog = tools.map(({name, description, input_schema}) => ({
     type: 'function', function: { name, description, parameters: input_schema },
   }));
   const allowedNames = new Set(tools.map(t => t.name));
-  const result = await send({ model, effort, messages: historyForLocal(system, messages), tools: catalog, signal });
+  const result = await send({ provider, model, effort, messages: historyForLocal(system, messages), tools: catalog, signal });
   signal?.throwIfAborted();
   const choice = result?.choices?.[0];
   if (!choice?.message || !['stop','tool_calls','length','content_filter'].includes(choice.finish_reason)) throw invalidReply();

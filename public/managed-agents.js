@@ -1,5 +1,5 @@
 import { html, useState, useEffect, useRef, api, Icon, Field, Modal, confirmDialog } from './lib.js';
-import { useCatalog, ProviderList, providerNames, modelLabel } from './ai-providers.js';
+import { useCatalog, ProviderList, providerNames, modelLabel, vllmHint } from './ai-providers.js';
 
 const blank = { name:'', about:'', instructions:'', enabled:true, books:false, web:false, schedule:false, backend:'default' };
 const remote = key => key === 'grok' || key === 'hermes';
@@ -19,7 +19,7 @@ function destination(agent, data, catalog) {
   if (!choice?.model) return 'Client default · Unavailable';
   const provider = catalog.providers?.find(p => p.id === choice.provider);
   const model = available(provider).find(m => m.id === choice.model);
-  const label = agent.backend === 'default' ? 'Client default' : provider?.label || providerNames[choice.provider] || choice.provider;
+  const label = agent.backend === 'default' ? 'Client default' + (choice.provider === 'vllm' ? ' · vLLM Remote' : '') : provider?.label || providerNames[choice.provider] || choice.provider;
   return label + ' · ' + (model ? modelLabel(model, choice.provider) : choice.model) + (agent.ready === false || (!model && catalog.providers) ? ' (unavailable)' : '');
 }
 
@@ -44,8 +44,10 @@ function Switch({ label, hint, checked, disabled, change, compact }) {
 function AgentList({ data, catalog, busy, edit, save }) {
   const assigned = data.agents.filter(a => a.enabled);
   const ready = assigned.filter(a => {
-    const id=a.backend==='default'?data.selection?.provider:a.provider;
-    return a.ready && !catalog.providers?.find(p=>p.id===id)?.offline;
+    const choice = a.backend === 'default' ? data.selection : a;
+    const provider = catalog.providers?.find(p => p.id === choice?.provider);
+    if (choice?.provider === 'vllm' && catalog.providers) return a.ready && available(provider).some(m => m.id === choice.model);
+    return a.ready && !provider?.offline;
   }).length;
   return html`<div class="ma-stack">
     <div class="ma-row">
@@ -76,6 +78,7 @@ function AgentEditor({ draft, set, busy, data, catalog, showProviders }) {
   const { backend, provider, model } = draft;
   const providers = catalog.providers || [];
   const selected = providers.find(p => p.id === provider);
+  const vllm = providers.find(p => p.id === 'vllm');
   const models = available(selected);
   const efforts = models.find(m => m.id === model)?.efforts || [];
   const computer = remote(backend);
@@ -109,6 +112,7 @@ function AgentEditor({ draft, set, busy, data, catalog, showProviders }) {
         <div class="ma-fields">
           <${Field} label="Provider"><select required value=${provider || ''} disabled=${busy} onChange=${e => chooseProvider(e.target.value)}>
             <option disabled value="">Select a provider</option>
+            ${provider && !selected && html`<option disabled value=${provider}>${providerNames[provider] || provider} (unavailable)</option>`}
             ${providers.map(p => html`<option key=${p.id} value=${p.id}>${p.label || providerNames[p.id] || p.id}</option>`)}
           </select><//>
           <${Field} label="Model"><select required value=${model || ''} disabled=${busy || !models.length} onChange=${e => set({model:e.target.value, effort:''})}>
@@ -122,11 +126,13 @@ function AgentEditor({ draft, set, busy, data, catalog, showProviders }) {
             <option value="">Provider default</option>${efforts.map(level => html`<option key=${level} value=${level}>${level}</option>`)}
           </select><//>`}
         <div class="ma-row ma-config">
-          <p class="grow">${catalog.error || (!catalog.providers ? 'Loading models…' : selected && !models.length ?
+          <p class="grow">${catalog.error || (!catalog.providers ? 'Loading models…' : provider === 'vllm' ? vllmHint(vllm) : selected && !models.length ?
             'Configure this provider or refresh its models.' : 'Choose a model available to this login.')}</p>
-          <button type="button" class="btn sm" disabled=${busy} onClick=${showProviders}>Provider keys</button>
+          ${provider === 'vllm' ? html`<button type="button" class="btn sm" disabled=${busy || catalog.loading} onClick=${vllm ? catalog.refreshVllm : catalog.retry}>${catalog.loading ? 'Refreshing…' : 'Refresh models'}</button>` :
+            html`<button type="button" class="btn sm" disabled=${busy} onClick=${showProviders}>Provider keys</button>`}
         </div>`}
       ${backend === 'default' && !data.selection?.model && html`<p>Choose a model here or set the client default in Edit access before using chat.</p>`}
+      ${backend === 'default' && data.selection?.provider === 'vllm' && catalog.providers && html`<p>${vllmHint(vllm)}</p>`}
       ${computer && data[backend] && !linked(draft, data) && html`<div class="ma-warning ma-config">
         <span class="grow">The previous computer is unavailable. Confirm the replacement before saving.</span>
         <button type="button" class="btn sm" disabled=${busy} onClick=${() => chooseBackend(backend)}>Use ${data[backend].name}</button>
@@ -218,7 +224,7 @@ export function ManagedAgents({ client, ctx, onEdit, onComputers, onClose }) {
       <div class="modal-body ma-body" key=${providers ? 'providers' : editor ? 'editor' : 'list-' + bid}>
         ${providers ? html`<div class="ma-stack">
           <div><h3>Provider keys and models</h3>
-            <p>Changes apply to this login across all its businesses. A client key takes precedence over the shared key. You can refresh local models without adding a key.</p></div>
+            <p>Changes apply to this login across all its businesses. A client key takes precedence over the shared key. Your administrator manages server connections.</p></div>
           <${ProviderList} catalog=${catalog} clientId=${client.id}/>
         </div>` : !bid ? html`<p>Assign a business in Edit access before setting up agents.</p>`
           : !data ? !notice && html`<p role="status">Loading agents…</p>`
