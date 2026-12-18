@@ -4,6 +4,7 @@ import { agentConnection, runAgentStep, validateAgentModel } from './ai-provider
 import * as browser from './agent-browser.js';
 import { createHermes } from './agent-hermes.js';
 import { createGrokBridge } from './agent-grok.js';
+import { createManagedAgents } from './managed-agents.js';
 import { registerRoutines } from './agent-routines.js';
 import { get } from './db.js';
 import { publicUrl } from './agent-network.js';
@@ -30,6 +31,17 @@ CREATE TABLE IF NOT EXISTS agent_turns(
 );`;
 const json = JSON.stringify;
 const decode = t => ({...t,events:JSON.parse(t.events),sources:JSON.parse(t.sources)});
+function clientTurn({model,...turn}) {
+  if (!['grok','hermes'].includes(turn.mode)) return turn;
+  const review=/^Review in (Grok Bot|Hermes)\n\n/.exec(turn.answer||'');
+  const note=review&&turn.answer.slice(review[0].length);
+  const events=turn.events.map(ev=>({...ev,label:/review/i.test(ev.label)?'Review requested':
+    /received/i.test(ev.label)?'Reply received':'Task sent to the agent'}));
+  return {...turn,events,
+    error:turn.error?'This task may still be running. Ask your accountant to check before trying again.':'',
+    answer:review?'Contact your accountant to review this task.\n\n'+
+      (note.startsWith('Hermes requested your input.')?'A stop was requested. Confirm the task stopped before continuing.':note):turn.answer};
+}
 function history(store, thread, context, books) {
   const messages=[];
   let budget=20000;
@@ -198,8 +210,18 @@ export function registerAgents({on, onB, today, readBooks}) {
     const job = jobs.get(id);
     const turns = id ? db.prepare('SELECT id,question,answer,mode,model,error,sources,events,saved,created FROM agent_turns WHERE thread=? ORDER BY id').all(id).map(decode) : [];
     const library = db.prepare('SELECT m.id,m.thread,m.question,m.created FROM agent_turns m JOIN agent_threads t ON t.id=m.thread WHERE t.user_id=? AND t.tenant=? AND m.saved=1 ORDER BY m.id DESC LIMIT 100').all(...args);
+    if (client) {
+      const grants=managed.client(c,w);
+      const {remaining,resetAt}=clientAiStatus(uid);
+      const names=new Map(grants.assigned.map(a=>[a.id,a.name]));
+      return {...grants,remaining,resetAt,routines:routines.list(c,w),library,
+        threads:threads.map(t=>({...t,agentName:names.get(t.agent) || 'Archived agent'})),
+        turns:turns.map(clientTurn),
+        profiles:[],connections:[],selection:null,cloud:false,browser:null,snapshot:null,
+        job:job?{mode:job.mode,label:job.label,review:job.pending?.prompt??null}:null};
+    }
     return {...computers(c,w),routines:routines.list(c,w),
-      profiles,connections,threads,turns,library,selection:selection(),remaining:client?clientAiStatus(uid).remaining:null,resetAt:client?clientAiStatus(uid).resetAt:null,
+      profiles,connections,threads,turns,library,selection:selection(),remaining:null,resetAt:null,
       cloud:!!connection('browser'),browser:id?browser.browserStatus(scope(id)):null,snapshot:id?browser.browserSnapshot(scope(id)):null,
       job:job?{mode:job.mode,label:job.label,review:job.pending?.prompt??null}:null};
   });
@@ -207,7 +229,8 @@ export function registerAgents({on, onB, today, readBooks}) {
     const body = await c.json();
     return handler(c,body,workspace(c));
   },{quiet:true});
-  const routines=registerRoutines({db,post,workspace,requireBot,startTask});
+  const managed=createManagedAgents({db,on,assignment,computers});
+  const routines=registerRoutines({db,post,workspace,requireBot,startTask,managed});
   // Accountants may assign or revoke connections for a granted login.
   // This scope never exposes agent chats, keys, book data, or task execution.
   const management='/api/access/users/:id/computers/:bid';
@@ -352,14 +375,19 @@ export function registerAgents({on, onB, today, readBooks}) {
   post('/send',(c,b,w)=>startTask(c,b,w));
   function startTask(c,b,w,scheduled=null) {
     scheduled?.signal.throwIfAborted();
-    const selection=w.selection(), mode=b.mode??'chat';
+    const previous=b.thread?w.find(b.thread):null;
+    const id=previous?.id || randomUUID();
+    const agent=previous?.agent || b.agent;
+    if (w.client && b.agent!==agent) fail('This conversation belongs to another agent.',409);
+    const plan=w.client ? managed.authorize(c,w,b,!!scheduled) : null;
+    const selection=plan ? plan.selection : w.selection(), mode=b.mode??'chat';
     const userId=w.client ? w.uid : undefined;
     if (!['chat','search','page','overview','grok','hermes'].includes(mode)) fail('Select a supported task.');
-    const bot=['grok','hermes'].includes(mode)?requireBot(c,w,mode,b[mode+'Id']):null;
+    const bot=['grok','hermes'].includes(mode)?requireBot(c,w,mode,plan ? plan.bot.id : b[mode+'Id']):null;
     if (mode==='chat') {
       if (!selection) fail('Select your agent model in Settings first.',409);
       validateAgentModel(selection,userId);
-      if (b.model!==selection.model || b.provider!==selection.provider) fail('The model changed. Refresh before sending.',409);
+      if (!plan && (b.model!==selection.model || b.provider!==selection.provider)) fail('The model changed. Refresh before sending.',409);
     }
     const question=mode==='overview'?'Show my book summary':clean(b.message,mode==='search'?500:8000);
     if (mode==='page') {
@@ -367,28 +395,25 @@ export function registerAgents({on, onB, today, readBooks}) {
       if (!scheduled && b.cloud!==!!w.connection('browser')) fail('The browser changed. Refresh before sending.',409);
     }
     checkPrivacy(question);
-    const previous=b.thread?w.find(b.thread):null;
-    const id=previous?.id || randomUUID();
-    const agent=previous?.agent || b.agent;
-    const profile=typeof agent==='string' && (Object.hasOwn(specialists,agent)?specialists[agent]:w.profiles.find(p=>p.id===agent)?.instructions);
+    const profile=plan ? plan.instructions : typeof agent==='string' && (Object.hasOwn(specialists,agent)?specialists[agent]:w.profiles.find(p=>p.id===agent)?.instructions);
     if (!profile) fail('Select an agent.');
     const req=clean(b.requestId,80);
     if (!/^[A-Za-z0-9-]{12,80}$/.test(req)) fail('Invalid message identifier.');
-    const existing=db.prepare('SELECT t.id,m.question,m.mode FROM agent_turns m JOIN agent_threads t ON t.id=m.thread WHERE t.user_id=? AND t.tenant=? AND m.request_id=?').get(...w.args,req);
+    const existing=db.prepare('SELECT t.id,t.agent,m.question,m.mode FROM agent_turns m JOIN agent_threads t ON t.id=m.thread WHERE t.user_id=? AND t.tenant=? AND m.request_id=?').get(...w.args,req);
     if (existing) {
-      if (existing.question!==question || existing.mode!==mode || (previous && previous.id!==existing.id)) fail('Use a new message ID.',409);
+      if (existing.agent!==agent || existing.question!==question || existing.mode!==mode || (previous && previous.id!==existing.id)) fail('Use a new message ID.',409);
       return {thread:existing.id};
     }
     rateLimit(w.uid);
     if (jobs.has(id) || [...jobs.values()].filter(j=>j.uid===w.uid).length>=3 || jobs.size>=40) fail('Finish or stop an active task first.',409);
     if (!previous && db.prepare('SELECT COUNT(*) n FROM agent_threads WHERE user_id=? AND tenant=?').get(...w.args).n>=100) fail('Remove an old conversation to start another.');
     if (previous && db.prepare('SELECT COUNT(*) n FROM agent_turns WHERE thread=?').get(id).n>=100) fail('This conversation is full. Start a new chat.');
-    const reservation=w.client && mode==='chat' ? reserveClientAi(w.uid,c.bid,'agent:'+req):null;
+    const reservation=w.client && mode==='chat' ? reserveClientAi(w.uid,c.bid,'agent:'+req,selection):null;
     if (reservation && reservation.state!=='reserved') fail('This request was already completed.',409);
     const now=Date.now();
     const controller=new AbortController();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout((bot?21:10)*60*1000),scheduled?.signal].filter(Boolean));
-    const context=mode==='chat'?json([selection.provider,selection.model,b.books===true,b.connectors===true?w.connections.map(c=>c.id):[]]):null;
+    const context=mode==='chat'?json([selection.provider,selection.model,b.books===true,b.connectors===true?w.connections.map(c=>c.id):[],...(plan?[plan.revision]:[])]):null;
     const messages=mode==='chat' && !scheduled?history(db,id,context,b.books===true):[];
     let turn;
     try {
@@ -406,9 +431,10 @@ export function registerAgents({on, onB, today, readBooks}) {
     const events=[],sources=[];
     const recheck=()=>{
       signal.throwIfAborted();
-      c.authorizeBusiness();
+      if (plan) managed.authorize(c,w,b,!!scheduled);
+      else c.authorizeBusiness();
       if (bot) requireBot(c,w,mode,bot.id);
-      if (mode==='chat' && json(w.selection())!==json(selection)) fail('The model assignment changed. Start a new task.',409);
+      if (!plan && mode==='chat' && json(w.selection())!==json(selection)) fail('The model assignment changed. Start a new task.',409);
     };
     const record=label=>{
       events.push({label,at:Date.now()});
@@ -437,13 +463,16 @@ export function registerAgents({on, onB, today, readBooks}) {
       job.label=title;
       record('Approved · '+title);
     };
-    const options={scope:w.scope(scheduled?req:id),scheduled:!!scheduled,signal,selection,userId,recheck,record,addSources,approve,job,today,
-      runRemote:task=>(mode==='hermes'?hermes:bridge).run(w,bot.id,{task,signal,recheck,requestId:req,onAccepted:label=>{
-        job.label='Waiting for '+bot.name;
+    const options={scope:w.scope(scheduled?req:plan?[id,plan.revision]:id),scheduled:!!scheduled,web:plan?.web,
+      signal,selection,userId,recheck,record,addSources,approve,job,today,
+      runRemote:task=>(mode==='hermes'?hermes:bridge).run(w,bot.id,{
+        task:plan ? 'Accountant instructions: '+profile+'\n\nClient request: '+task : task,
+        signal,recheck,requestId:req,onAccepted:label=>{
+        job.label=plan?'Waiting for your agent':'Waiting for '+bot.name;
         record(label);
       }}),
-      books:mode==='chat' && b.books===true,connections:!scheduled && b.connectors===true?w.connections:[],
-      connection:scheduled?()=>null:w.connection,
+      books:mode==='chat' && b.books===true,connections:!plan && !scheduled && b.connectors===true?w.connections:[],
+      connection:scheduled || plan ? ()=>null : w.connection,
       business:c.business,readBooks:(path,opts)=>readBooks(c,path,opts)};
     // Return immediately. The browser polls this thread, so reviews can wait
     // without holding a proxy connection or replaying a side effect on refresh.
@@ -457,13 +486,14 @@ export function registerAgents({on, onB, today, readBooks}) {
       } catch(e) {
         if (reservation && !metered) releaseClientAi(reservation);
         const reason=signal.aborted ? (mode==='hermes'?'Check Hermes to confirm the task stopped.':bot?'Stopped waiting. Check Grok Bot to stop or review the remote run.':controller.signal.aborted?'Task stopped.':'Task timed out.') :
-          (e.status ? e.message : 'The agent could not complete this task.');
+          (plan && !bot && e.status!==409 ? 'The agent could not finish. Try again or ask your accountant to check the connection.' :
+            e.status ? e.message : 'The agent could not complete this task.');
         db.prepare('UPDATE agent_turns SET error=?,sources=? WHERE id=?')
           .run(reason+(events.some(e=>e.label.startsWith('Approved'))?' Check the activity and connected service before retrying.':''),json(sources),turn);
         return {thread:id,error:reason,status:e.status};
       } finally {
         jobs.delete(id);
-        if (scheduled && mode==='page') await browser.browserClose(options.scope);
+        if ((plan?.web && !scheduled) || (scheduled && mode==='page')) await browser.browserClose(options.scope);
       }
     })().catch(()=>{
       console.error('An agent task could not be finalized.');

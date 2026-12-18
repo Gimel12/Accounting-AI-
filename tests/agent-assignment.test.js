@@ -15,6 +15,7 @@ test('computer assignment is accountant-only, scoped to a current grant, with no
   const {id,temporaryPassword}= (await app.post('/access/users',{username:'assignment-test',grants})).data;
   const owner='/access/users/'+id;
   const url=owner+'/computers/'+first;
+  const agents=owner+'/agents/'+first;
   const base='/b/'+first+'/agents';
   const client=app.session();
   assert.equal((await app.session().call(url)).status,401);
@@ -31,12 +32,14 @@ test('computer assignment is accountant-only, scoped to a current grant, with no
   await client.post('/auth/password',{password:randomUUID()});
   assert.equal((await client.call(url)).status,403);
   assert.equal((await client.post(url+'/hermes/remove',{})).status,403);
+  assert.equal((await client.call(agents)).status,403);
+  assert.equal((await client.post(agents+'/save',{})).status,403);
+  assert.equal((await app.call(owner+'/agents/'+second)).status,404);
   const state=(await client.call(base)).data;
-  assert.equal(state.selection,null);
-  assert.equal(state.hermesAllowed,true);
-  assert.equal(state.grokAllowed,false);
-  assert.equal((await client.post(base+'/send',{mode:'hermes',hermesId:'invented'})).status,409);
-  assert.equal((await client.post(base+'/send',{mode:'grok',grokId:'invented'})).status,403);
+  assert.deepEqual(state.assigned,[]);
+  assert.ok(!state.hermes && !state.grok);
+  assert.equal((await client.post(base+'/send',{agent:'books',mode:'hermes',hermesId:'invented'})).status,403);
+  assert.equal((await client.post(base+'/send',{agent:'books',mode:'grok',grokId:'invented'})).status,403);
 
   const db=new DatabaseSync(join(app.data,'access.sqlite'));
   t.after(()=>db.close());
@@ -47,14 +50,39 @@ test('computer assignment is accountant-only, scoped to a current grant, with no
   const linked=(await app.call(url)).data;
   assert.equal(linked.hermes.id,computer);
   assert.ok(!JSON.stringify(linked).includes(fingerprint));
-  assert.equal((await client.call(base)).data.hermes.id,computer);
+  assert.deepEqual((await client.call(base)).data.assigned,[]);
   assert.equal((await app.call(base)).data.hermes,null);
-  const plan={agent:'books',mode:'hermes',hermesId:computer,name:'Research',message:'Read public news',frequency:'daily',timezone:'UTC',time:'11:00'};
-  const routine=(await client.post(base+'/routines/save',plan)).data;
+  const config=(await app.call(agents)).data;
+  assert.equal(config.allowed,true);
+  assert.equal(config.hermes.id,computer);
+  const assignment={...config.agents.find(a=>a.id==='books'),version:config.version,enabled:true,
+    backend:'hermes',hermesId:computer,books:false,web:false,schedule:true};
+  const saved=await app.post(agents+'/save',assignment);
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  assert.equal((await app.post(agents+'/save',assignment)).status,409);
+  const assigned=(await client.call(base)).data;
+  const agent=assigned.assigned.find(a=>a.id==='books');
+  assert.ok(agent?.ready && agent.revision && agent.schedule);
+  assert.equal(agent.mode,'hermes');
+  assert.equal(agent.books,false);
+  for (const secret of [computer,fingerprint,'north.example.com']) assert.ok(!JSON.stringify(assigned).includes(secret));
+  const plan={agent:agent.id,mode:agent.mode,revision:agent.revision,name:'Research',message:'Read public news',
+    frequency:'daily',timezone:'UTC',time:new Date(Date.now()+7200000).toISOString().slice(11,16)};
+  assert.equal((await client.post(base+'/routines/save',{...plan,hermesId:computer})).status,403);
+  const result=await client.post(base+'/routines/save',plan);
+  assert.equal(result.status,200,JSON.stringify(result.data));
+  const routine=result.data;
   assert.ok(routine.id);
-  const stale={id:routine.id,message:'Different task',hermesId:computer};
-  assert.equal((await client.post(base+'/routines/run',stale)).status,409);
-  assert.equal((await client.post(base+'/routines/toggle',{...stale,enabled:true})).status,409);
+  assert.ok(!JSON.stringify(routine).includes(computer));
+  assert.ok(!JSON.stringify((await client.call(base)).data).includes(computer));
+  const manual={id:routine.id,message:plan.message,revision:agent.revision};
+  for (const stale of [{...manual,message:'Different task'},{...manual,revision:randomUUID()}]) {
+    assert.equal((await client.post(base+'/routines/run',stale)).status,409);
+    assert.equal((await client.post(base+'/routines/toggle',{...stale,enabled:true})).status,409);
+  }
+  assert.equal((await app.patch(owner,{grants:[grant(['use_agents'])]})).status,200);
+  assert.ok(!(await client.call(base)).data.assigned.some(a=>a.id==='books' && a.ready));
+  assert.equal((await client.post(base+'/send',{...plan,requestId:randomUUID()})).status,403);
   assert.equal((await app.patch(owner,{grants:[grant([])]})).status,200);
   assert.equal((await client.call(base)).status,403);
   assert.equal((await app.call(url)).data.hermesAllowed,false);

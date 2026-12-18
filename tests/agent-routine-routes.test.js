@@ -23,6 +23,14 @@ const plan = (fields = {}) => ({
   name: 'Daily report', agent: 'books', mode: 'overview', frequency: 'daily', timezone: 'UTC',
   time: new Date(Date.now() + 7200000).toISOString().slice(11,16), ...fields,
 });
+const management = user => '/access/users/' + user.id + '/agents/' + first;
+const computers = user => '/access/users/' + user.id + '/computers/' + first;
+async function clientPlan(user, fields = {}) {
+  const agent = (await state(user)).assigned.find(a => a.id === 'books');
+  assert.ok(agent?.ready && agent.schedule && agent.revision, JSON.stringify(agent));
+  return plan({ agent:agent.id, mode:agent.mode, revision:agent.revision, message:'Review the latest report', ...fields });
+}
+const manual = ({ id, message, revision }) => ({ id, message, revision });
 function store(read) {
   const db = new DatabaseSync(join(app.data, 'access.sqlite'));
   try { return read(db); } finally { db.close(); }
@@ -72,18 +80,19 @@ after(async () => {
   modelServer?.close();
 });
 
-test('Grok-only clients need both grants, may run summaries without a model and cannot access another workspace', async () => {
-  const initial = await state(client);
-  assert.equal(initial.grokAllowed, true);
-  assert.equal(initial.grok, null);
-  assert.ok(!initial.selection?.model);
-  for (const permissions of [['use_agents'], ['use_grok']]) {
-    ok(await app.patch('/access/users/' + peer.id, { grants: [{ business_id: first, permissions }] }));
-    assert.equal((await peer.call(base())).status, 403);
-    assert.equal((await peer.post(api('save'), plan())).status, 403);
-  }
+test('the Agents grant permits an empty workspace, and the Grok grant alone does not', async () => {
+  assert.deepEqual((await state(client)).assigned, []);
+  ok(await app.patch('/access/users/' + peer.id, { grants: [{ business_id: first, permissions:['use_agents'] }] }));
+  assert.deepEqual((await state(peer)).assigned, []);
+  assert.equal((await peer.post(api('save'), plan())).status, 403);
+  ok(await app.patch('/access/users/' + peer.id, { grants: [{ business_id: first, permissions:['use_grok'] }] }));
+  assert.equal((await peer.call(base())).status, 403);
+  assert.equal((await peer.post(api('save'), plan())).status, 403);
   ok(await app.patch('/access/users/' + peer.id, { grants: [access(first)] }));
-  const routine = ok(await client.post(api('save'), plan({
+});
+
+test('accountants may run summaries without a model and clients cannot access those routines', async () => {
+  const routine = ok(await app.post(api('save'), plan({
     enabled: false, settings: { mode: 'chat', key: 'private-fixture-key' }, connectors: true, books: true,
   })));
   assert.equal(routine.enabled, false);
@@ -92,38 +101,47 @@ test('Grok-only clients need both grants, may run summaries without a model and 
   const { id } = routine;
   assert.deepEqual(store(db => JSON.parse(db.prepare('SELECT config FROM agent_routines WHERE id=?').get(id).config).settings),
     { mode: 'overview' });
-  const run = ok(await client.post(api('run'), { id }));
-  const summary = await finished(client, id, run.id);
+  const run = ok(await app.post(api('run'), { id }));
+  const summary = await finished(app, id, run.id);
   assert.equal(summary.enabled, false);
   const last = summary.history[0];
   assert.equal(last.status, 'completed', JSON.stringify(last));
   assert.equal(last.manual, true);
   assert.ok(last.thread);
-  const chat = ok(await client.call(base() + '?thread=' + last.thread));
+  const chat = ok(await app.call(base() + '?thread=' + last.thread));
   assert.match(chat.turns[0].answer, /No transactions/);
-  for (const [user, bid] of [[client, second], [peer, first], [app, first]]) {
+  for (const [user, bid] of [[app, second], [peer, first], [client, first]]) {
     assert.ok(!(await state(user, bid)).routines.some(r => r.id === id));
-    for (const action of ['save', 'toggle', 'run', 'remove']) {
+    for (const action of ['toggle', 'run', 'remove']) {
       assert.equal((await user.post(api(action, bid), plan({ id, enabled: false }))).status, 404);
     }
     assert.equal((await user.call(base(bid) + '?thread=' + last.thread)).status, 404);
   }
-  const enabled = ok(await client.post(api('toggle'), { id, enabled: true }));
+  const enabled = ok(await app.post(api('toggle'), { id, enabled: true }));
   assert.ok(enabled.nextRun > Date.now());
-  ok(await client.post(api('remove'), { id }));
+  ok(await app.post(api('remove'), { id }));
   assert.equal(calls.length, 0);
 });
 
 test('invalid and stale plans do not get scheduled or dispatch requests', async () => {
+  const user = await login('routine-invalid', [access(first)]);
+  ok(await app.patch('/access/users/' + user.id, { ai: { ...selection, dailyLimit: 3 } }));
+  const valid = await clientPlan(user);
   for (const values of [
+    { mode:'overview' }, { revision:randomUUID() }, { revision:undefined }, { provider:'local' },
+    { model:selection.model }, { hermesId:randomUUID() }, { grokId:randomUUID() },
     { mode: 'delete' }, { mode: 'page', message: 'https://127.0.0.1/' }, { agent: '__proto__' },
     { mode: 'search', message: 'password: sample-only' }, { mode: 'search', message: 'q'.repeat(501) },
     { mode: 'chat', message: 'Read books', ...selection }, { mode: 'grok', message: 'Look up notices', grokId: randomUUID() },
   ]) {
-    const result = await client.post(api('save'), plan(values));
-    assert.ok([400, 403, 409].includes(result.status), JSON.stringify(result.data));
+    const result = await user.post(api('save'), { ...valid, ...values });
+    assert.equal(result.status, 403, JSON.stringify(result.data));
   }
-  assert.deepEqual((await state(client)).routines, []);
+  assert.equal((await user.post(api('save'), { ...valid, message:'password: sample-only' })).status,400);
+  assert.deepEqual((await state(user)).routines, []);
+  assert.equal((await app.post(api('save'), plan({ mode:'page', message:'https://127.0.0.1/' }))).status,400);
+  assert.equal((await app.post(api('save'), plan({ mode:'search', message:'q'.repeat(501) }))).status,400);
+  assert.equal(calls.length,0);
 });
 
 test('the public callback requires a single-use ticket even when a signed-in browser calls it', async () => {
@@ -152,33 +170,56 @@ test('disconnect pauses Grok plans and a replacement bot never inherits prior au
     VALUES(?,?,?,?,?,'Example','verified')`).run(client.id, tenant, id, randomUUID(), randomUUID()));
   const grokId = randomUUID();
   install(grokId);
-  const routine = ok(await client.post(api('save'), plan({ mode: 'grok', grokId, message: 'Find the public directory' })));
+  const config = ok(await app.call(management(client)));
+  const bookAgent = config.agents.find(a => a.id === 'books');
+  ok(await app.post(management(client) + '/save', { ...bookAgent, version:config.version, enabled:true,
+    backend:'grok', grokId, books:false, web:false, schedule:true }));
+  const assignment = await clientPlan(client, { message:'Find the public directory' });
+  assert.equal(assignment.mode,'grok');
+  const routine = ok(await client.post(api('save'), assignment));
   assert.equal(routine.enabled, true);
-  assert.equal((await state(peer)).grok, null);
-  assert.equal((await state(client, second)).grok, null);
-  ok(await client.post(base() + '/grok/remove', {}));
+  assert.equal(routine.revision, assignment.revision);
+  assert.ok(!JSON.stringify(await state(client)).includes(grokId));
+  assert.deepEqual((await state(peer)).assigned, []);
+  assert.deepEqual((await state(client, second)).assigned, []);
+  assert.equal((await client.post(base() + '/grok/remove', {})).status,403);
+  ok(await app.post(computers(client) + '/grok/remove', {}));
   assert.equal((await state(client)).routines.find(r => r.id === routine.id).enabled, false);
   install(randomUUID());
   for (const action of ['toggle', 'run']) {
-    assert.equal((await client.post(api(action), { id: routine.id, enabled: true })).status, 409);
+    const result = await client.post(api(action), { ...manual(routine), enabled:true });
+    assert.equal(result.status,403,JSON.stringify(result.data));
   }
   assert.equal((await state(client)).routines.find(r => r.id === routine.id).history.length, 0);
-  ok(await client.post(base() + '/grok/remove', {}));
+  ok(await app.post(computers(client) + '/grok/remove', {}));
   ok(await client.post(api('remove'), { id: routine.id }));
 });
 
 test('scheduled model use is metered, keeps the report thread, and never replays prior answers or interactive tools', async () => {
   const modelClient = await login('routine-model', [{ business_id: first, permissions: ['use_agents'] }]);
   ok(await app.patch('/access/users/' + modelClient.id, { ai: { ...selection, dailyLimit: 2 } }));
-  assert.equal((await state(modelClient)).grokAllowed, false);
+  assert.ok(!(await state(modelClient)).assigned.some(a=>a.mode==='grok'));
   assert.equal((await modelClient.post(base() + '/grok/test', {})).status, 403);
   const message = 'Summarize the review queue';
-  const routine = ok(await modelClient.post(api('save'), plan({
-    mode: 'chat', ...selection, message, books: true, connectors: true,
-  })));
+  const input = await clientPlan(modelClient, { message, books:true });
+  const routine = ok(await modelClient.post(api('save'), {
+    ...input, settings:{ mode:'grok', grokId:randomUUID(), provider:'untrusted', key:'fixture-only' },
+  }));
+  const saved = store(db => JSON.parse(db.prepare('SELECT config FROM agent_routines WHERE id=?').get(routine.id).config));
+  assert.deepEqual(saved.settings, {mode:input.mode,revision:input.revision});
+  assert.equal(routine.revision,input.revision);
+  assert.equal(routine.message,message);
+  for (const action of ['toggle','run']) {
+    for (const stale of [{message:'Different task'},{revision:randomUUID()},{revision:undefined}]) {
+      const attempt = await modelClient.post(api(action), { ...manual(routine), enabled:true, ...stale });
+      assert.equal(attempt.status,409,JSON.stringify(attempt.data));
+    }
+  }
+  ok(await modelClient.post(api('toggle'), {id:routine.id,enabled:false}));
+  ok(await modelClient.post(api('toggle'), {...manual(routine),enabled:true}));
   const before = calls.length;
   for (let n = 0; n < 2; n++) {
-    const run = ok(await modelClient.post(api('run'), { id: routine.id }));
+    const run = ok(await modelClient.post(api('run'), manual(routine)));
     const state = await finished(modelClient, routine.id, run.id);
     const last = state.history[0];
     assert.equal(last.status, 'completed', JSON.stringify(state));
@@ -195,39 +236,54 @@ test('scheduled model use is metered, keeps the report thread, and never replays
     assert.ok(!request.tools.some(t => /^(search_web|open_page|draft_fields|connector_)/.test(t.function.name)));
     assert.deepEqual(request.messages.filter(m => m.role !== 'system'), [{ role: 'user', content: message }]);
   }
-  const over = ok(await modelClient.post(api('run'), { id: routine.id }));
+  const over = ok(await modelClient.post(api('run'), manual(routine)));
   const limited = await finished(modelClient, routine.id, over.id);
   assert.equal(limited.history[0].status, 'failed');
   assert.match(limited.history[0].error, /daily/i);
   assert.equal(calls.length, before + 2);
   ok(await app.patch('/access/users/' + modelClient.id, { ai: { ...alternate, dailyLimit: 5 } }));
-  assert.equal((await modelClient.post(api('run'), { id: routine.id })).status, 403);
   ok(await modelClient.post(api('toggle'), { id: routine.id, enabled: false }));
-  assert.equal((await modelClient.post(api('toggle'), { id: routine.id, enabled: true })).status, 403);
+  for (const action of ['run','toggle']) {
+    const result = await modelClient.post(api(action), { ...manual(routine), enabled:true });
+    assert.equal(result.status,403,JSON.stringify(result.data));
+  }
   assert.equal(calls.length, before + 2);
 });
 
-test('restart runs a logged-out client’s scheduled summary once and blocks revoked access and stale models', async () => {
-  const regular = ok(await client.post(api('save'), plan({ name: 'Overnight report' })));
-  const revoked = ok(await peer.post(api('save'), plan({ name: 'Revoked report' })));
+test('restart runs a logged-out client’s scheduled report once and blocks revoked access and stale models', async () => {
+  const owner=await login('routine-overnight', [access(first), access(second)]);
+  for (const user of [owner,peer]) {
+    ok(await app.patch('/access/users/' + user.id, { ai: { ...selection, dailyLimit: 3 } }));
+  }
+  const input = await clientPlan(owner, { name:'Overnight report' });
+  const regular = ok(await owner.post(api('save'), input));
+  const peerInput = await clientPlan(peer, { name:'Revoked report' });
+  const revoked = ok(await peer.post(api('save'), peerInput));
+  assert.equal((await peer.post(api('save'), { ...peerInput,id:regular.id })).status,404);
+  assert.equal((await owner.post(api('remove',second), {id:regular.id})).status,404);
   ok(await app.patch('/access/users/' + peer.id, { grants: [] }));
   ok(await app.post(base() + '/model', selection));
   const stale = ok(await app.post(api('save'), plan({ name: 'Prior model', mode: 'chat', message: 'Prepare a report', ...selection })));
   ok(await app.post(base() + '/model', alternate));
-  ok(await client.post('/auth/logout', {}));
-  assert.equal((await client.call(base())).status, 401);
+  ok(await owner.post('/auth/logout', {}));
+  assert.equal((await owner.call(base())).status, 401);
   const before = calls.length;
   await app.stop({ keep: true });
   const scheduled = Date.now() - 5000;
   store(db => {
-    assert.equal(db.prepare('SELECT count(*) n FROM sessions WHERE user_id=?').get(client.id).n, 0);
+    assert.equal(db.prepare('SELECT count(*) n FROM sessions WHERE user_id=?').get(owner.id).n, 0);
     assert.equal(db.prepare('UPDATE agent_routines SET next_run=? WHERE id IN (?,?,?)')
       .run(scheduled, regular.id, revoked.id, stale.id).changes, 3);
   });
   app = await startServer({ data: app.data, env });
-  const runs = store(db => db.prepare(`SELECT r.id,r.next_run,h.status,h.thread,h.scheduled_at
-    FROM agent_routines r JOIN agent_routine_runs h ON h.routine=r.id WHERE r.id IN (?,?,?)`)
-    .all(regular.id, revoked.id, stale.id));
+  let runs = [];
+  for (let i = 0; i < 150; i++) {
+    runs = store(db => db.prepare(`SELECT r.id,r.next_run,h.status,h.thread,h.scheduled_at
+      FROM agent_routines r JOIN agent_routine_runs h ON h.routine=r.id WHERE r.id IN (?,?,?)`)
+      .all(regular.id, revoked.id, stale.id));
+    if (runs.length === 3 && runs.every(r => ['completed','failed'].includes(r.status))) break;
+    await delay(20);
+  }
   assert.equal(runs.length, 3);
   const completed = runs.find(r => r.id === regular.id);
   assert.equal(completed.status, 'completed', JSON.stringify(runs));
@@ -239,19 +295,21 @@ test('restart runs a logged-out client’s scheduled summary once and blocks rev
     assert.equal(blocked.next_run, null);
     assert.equal(blocked.thread, null);
   }
-  assert.equal(calls.length, before);
+  assert.equal(calls.length, before + 1);
+  assert.equal(calls.at(-1).model,selection.model);
   assert.equal((await app.call(base() + '?thread=' + completed.thread)).status, 404);
 
   // Another restart at the same wall-clock time must not duplicate any run.
   await app.stop({ keep: true });
   app = await startServer({ data: app.data, env });
   const returning = app.session();
-  ok(await returning.login(client.username, client.password));
+  ok(await returning.login(owner.username, owner.password));
   const saved = (await state(returning)).routines.find(r => r.id === regular.id);
   assert.equal(saved.history.length, 1);
   assert.equal(saved.history[0].thread, completed.thread);
   assert.equal(saved.history[0].manual, false);
   const chat = ok(await returning.call(base() + '?thread=' + completed.thread));
   assert.equal(chat.turns.length, 1);
-  assert.match(chat.turns[0].answer, /No transactions/);
+  assert.equal(chat.turns[0].answer, 'Private prior answer.');
+  assert.equal(calls.length, before + 1);
 });

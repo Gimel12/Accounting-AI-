@@ -53,3 +53,6 @@
 .agr-runs button:hover { text-decoration: underline; }
 .agr-review { color: var(--amber); margin-top: 6px; font-size: 12px; }
 .agr-computer { display: block; overflow-wrap: anywhere; }
+.agr-archived { overflow-wrap: anywhere; padding-block: 5px; }
+.agr-archived p { white-space: pre-wrap; margin-block: 8px; }
+.ag-client .agr-grid, .ag-client .agr-info, .ag-client .agr-form .field { min-width: 0; }

@@ -3,10 +3,11 @@ import { chmodSync, closeSync, linkSync, openSync, readFileSync, unlinkSync, wri
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { ollamaConnection, ollamaChat, installedModels } from './agent-ollama.js';
 import { agentStep } from './agent-model.js';
 import { DATA_DIR } from './config.js';
 
-const LABELS = { xai: 'xAI / Grok', openai: 'OpenAI', anthropic: 'Anthropic / Claude', local: 'Local model' };
+const LABELS = { xai: 'xAI / Grok', openai: 'OpenAI', anthropic: 'Anthropic / Claude', local: 'Local model', ollama: 'Local · Ollama' };
 const ORIGINS = { xai: 'https://api.x.ai/v1', openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com/v1' };
 const STANDARD = ['low', 'medium', 'high'];
 const EXTENDED = [...STANDARD, 'xhigh'];
@@ -76,6 +77,7 @@ function effortOptions(provider, row, runtime) {
     if (/^claude-sonnet-4-6/.test(id)) return STANDARD;
     return [];
   }
+  if (provider === 'ollama') return [];
   if (provider === 'local') return runtime === 'vllm' && /(?:^|\/)qwen3\.8(?:-|$)/.test(id) ? ['low', 'medium', 'xhigh'] : [];
   if (provider === 'xai') {
     if (/^grok-(?:4\.[67](?:-|$)|4\.20-multi-agent)/.test(id)) return EXTENDED;
@@ -120,7 +122,9 @@ function responseText(response) {
 // An injectable transport permits isolated provider contract tests. Production always uses fixed cloud origins.
 export function createAiProviderService({ directory = DATA_DIR, transport = fetch, env = process.env } = {}) {
   const local = localSettings(env);
-  const base = { ...ORIGINS, local: local.base };
+  const ollama = ollamaConnection(directory);
+  const base = { ...ORIGINS, local: local.base, ollama: ollama?.base };
+  const isLocal = id => id === 'local' || id === 'ollama';
   const filename = join(directory, 'provider-settings.sqlite');
   closeSync(openSync(filename, 'a', 0o600));
   chmodSync(filename, 0o600);
@@ -175,12 +179,29 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     const scoped = userId ? read.get(userId, provider) : undefined;
     return scoped?.credential ? scoped : read.get(0, provider);
   }
+  // Where two local runtimes are configured, distinguish an offline host
+  // from a saved catalog. A probe never sends a credential or performs inference.
+  const probes=new Map();
+  async function checkLocalHosts() {
+    if (!ollama) return;
+    await Promise.all(['ollama','local'].filter(id=>base[id]).map(id=>{
+      const existing=probes.get(id);
+      if (existing?.until>Date.now()) return existing.done;
+      const check={until:Date.now()+60000};
+      check.done=request(id,'',id==='ollama'?'/api/tags':'/models',{timeout:1800})
+        .then(()=>{check.offline=false;},e=>{check.offline=![401,403].includes(e.upstreamStatus);});
+      probes.set(id,check);
+      return check.done;
+    }));
+  }
+  const offline=id=>probes.get(id)?.until>Date.now() && !!probes.get(id)?.offline;
   function settings(userId) {
-    return { providers: Object.entries(LABELS).map(([id, label]) => {
+    return { providers: Object.entries(LABELS).filter(([id])=>id!=='ollama' || ollama).map(([id, label]) => {
+      if (id==='local' && ollama) label='Local · '+(local.runtime==='vllm'?'vLLM':'OpenAI compatible');
       const row = effective(id, userId);
       const keySaved = !!read.get(userId || 0, id)?.credential;
-      const configured = id === 'local' ? !!local.base : !!row?.credential;
-      return { id, label, configured, keySaved, keySource: row?.credential ? (row.scope ? 'client' : 'shared') : null,
+      const configured = isLocal(id) ? !!base[id] : !!row?.credential;
+      return { id, label, configured, keySaved, ...(offline(id)?{offline:true}:{}), keySource: row?.credential ? (row.scope ? 'client' : 'shared') : null,
         models: configured && row ? JSON.parse(row.models).map(({id,label,efforts,defaultEffort,chatCompletions}) =>
           ({id,label,efforts,defaultEffort,...(chatCompletions ? {agents:false} : {})})) : [], updatedAt: row?.scanned || null };
     }) };
@@ -188,7 +209,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
   function validated(selection, userId, forAgent = false) {
     const provider = knownProvider(selection?.provider);
     const row = effective(provider, userId);
-    if (!row || !(provider === 'local' ? local.base : row.credential)) problem(400, 'Configure this provider and refresh its models first.');
+    if (!row || !(isLocal(provider) ? base[provider] : row.credential)) problem(400, 'Configure this provider and refresh its models first.');
     const model = JSON.parse(row.models).find(m => m.id === selection.model);
     if (!model) problem(400, 'Select an available model.');
     if (forAgent && model.chatCompletions) problem(400, 'Choose an OpenAI model with Responses API support.');
@@ -223,7 +244,7 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     }
   }
   async function discover(provider, key) {
-    let path = provider === 'xai' ? '/language-models' : provider === 'anthropic' ? '/models?limit=1000' : '/models';
+    let path = provider === 'ollama' ? '/api/tags' : provider === 'xai' ? '/language-models' : provider === 'anthropic' ? '/models?limit=1000' : '/models';
     const found = new Map();
     const visited = new Set();
     while (path) {
@@ -238,18 +259,20 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
         }
         throw err;
       }
-      const rows = path === '/language-models' ? page.models : page.data;
+      const rows = provider==='ollama' ? installedModels(page) : path === '/language-models' ? page.models : page.data;
       if (!Array.isArray(rows)) problem(502, 'The provider returned an invalid model catalog.');
       for (const row of rows) if (chatModel(provider, row)) found.set(row.id, modelInfo(provider, row, local.runtime));
       path = provider === 'anthropic' && page.has_more && page.last_id ? '/models?limit=1000&after_id=' + encodeURIComponent(page.last_id) : null;
     }
     if (!found.size) problem(400, 'The provider returned no compatible text models.');
-    return [...found.values()].sort((a, b) => Number(b.id === local.preferredModel) - Number(a.id === local.preferredModel) || a.label.localeCompare(b.label));
+    const preferred = (provider==='ollama' ? ollama : local).preferredModel;
+    return [...found.values()].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || a.label.localeCompare(b.label));
   }
   async function update(provider, body, userId, recheck = () => {}) {
     knownProvider(provider);
     const action = body?.action;
     if (!['save-key', 'remove-key', 'refresh', 'test'].includes(action)) problem(400, 'Choose a supported provider action.');
+    if (provider==='ollama' && (!ollama || !['refresh','test'].includes(action))) problem(400, 'Ollama uses the operator’s local connection.');
     const inputKey = typeof body.key === 'string' ? body.key.trim() : '';
     if (action === 'save-key' && (inputKey.length < 8 || inputKey.length > 1024 || /[^\x21-\x7e]/.test(inputKey))) problem(400, 'Enter a valid provider API key.');
     const scope = userId || 0;
@@ -262,8 +285,9 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     const target = action === 'save-key' ? scope : previous?.scope || 0;
     const originalVersion = read.get(target, provider)?.version;
     const key = action === 'save-key' ? inputKey : unseal(previous);
-    if (provider !== 'local' && !key) problem(400, 'Save an API key first.');
+    if (!isLocal(provider) && !key) problem(400, 'Save an API key first.');
     const models = await discover(provider, key);
+    if (isLocal(provider)) probes.delete(provider);
     recheck();
     if (read.get(target, provider)?.version !== originalVersion || (action !== 'save-key' && effective(provider, userId)?.scope !== previous?.scope)) {
       problem(409, 'The provider configuration changed. Refresh and try again.');
@@ -297,9 +321,11 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     }
     const history = messages.map(({ role, content }) => ({ role, content }));
     let text;
-    if (provider === 'local') {
+    if (isLocal(provider)) {
       const conversation = system ? [{ role: 'system', content: system }, ...history] : history;
-      const result = await localCompletion({ model, effort, messages: conversation, key, signal });
+      const result = provider==='ollama'
+        ? await ollamaChat(ollama,{model,messages:conversation},payload=>request(provider,'','/api/chat',{payload,signal,timeout:180000}))
+        : await localCompletion({ model, effort, messages: conversation, key, signal });
       text = result.choices?.[0]?.message?.content;
     } else if (provider === 'anthropic') {
       const result = await request(provider, key, '/messages', { signal, timeout: 180000, payload: {
@@ -343,17 +369,21 @@ export function createAiProviderService({ directory = DATA_DIR, transport = fetc
     const record = effective(provider, userId);
     const key = unseal(record);
     const details = JSON.parse(record.models).find(m => m.id === model);
-    return agentStep({ ...options, local, details, request: async (path, payload, signal) => {
+    return agentStep({ ...options, provider:provider==='ollama'?'local':provider,
+      local:provider==='ollama'?ollama:local, details, request: async (path, payload, signal) => {
+      if (provider==='ollama') return ollamaChat(ollama,payload,body=>request(provider,'','/api/chat',{payload:body,signal,timeout:240000}));
       const result = await request(provider, key, path, { payload, signal, timeout: 90000 });
       if (key && JSON.stringify(result).includes(key)) problem(502, 'The provider returned an unusable response.');
       return result;
     } });
   }
-  return { settings, validated, update, complete, localAccountantModel, agent, agentConnection, close: () => db.close() };
+  return { settings, checkLocalHosts, offline, validated, update, complete, localAccountantModel, agent, agentConnection, close: () => db.close() };
 }
 
 let singleton;
 const service = () => singleton ||= createAiProviderService();
+export const checkLocalHosts = () => service().checkLocalHosts();
+export const localHostOffline = id => service().offline(id);
 export const providerSettings = userId => service().settings(userId);
 export const validateSelection = (selection, userId) => service().validated(selection, userId);
 export const runAgentStep = options => service().agent(options);
@@ -367,7 +397,11 @@ export function registerAiProviders(on, { requireClientAccount }) {
   const scoped = '/api/access/users/:id/ai/providers';
   for (const [path, individual] of [[root, false], [scoped, true]]) {
     const scope = c => individual ? requireClientAccount(Number(c.params.id)).id : undefined;
-    on('GET', path, c => providerSettings(scope(c)), { quiet: true });
+    on('GET', path, async c => {
+      await checkLocalHosts();
+      c.reauthorize();
+      return providerSettings(scope(c));
+    }, { quiet: true });
     on('POST', path + '/:provider', async c => {
       const id = scope(c);
       const body = await c.json();

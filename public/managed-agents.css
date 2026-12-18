@@ -1,0 +1,98 @@
+.access-actions .ma-open { color: #006a60; background: #eef9f5; border-color: #cae6de; }
+.access-actions .ma-open:hover { background: #dff3ed; }
+.ma-panel {
+  --accent: #00796b;
+  --ma-ink: #173733;
+  --ma-muted: #596964;
+  --ma-line: #dfe9e6;
+  --ctl: #d3dfdc;
+  min-width: 0;
+  color: var(--ma-ink);
+  overflow-wrap: anywhere;
+}
+.ma-body p.ma-caution:not(.form-error,.ok-text) { font-size: 12px; }
+.ma-panel .btn { border-radius: 8px; min-height: 34px; padding-inline: 12px; font-size: 13px; }
+.ma-panel .btn.sm { min-height: 29px; padding-inline: 9px; font-size: 12px; }
+.ma-panel .btn.primary:hover:not(:disabled) { background: #006357; }
+.ma-panel :focus-visible { outline-color: var(--accent); }
+.ma-panel .field :is(input,select) { height: 37px; }
+.ma-panel .field :is(input,select,textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 3px #e2f5f0; }
+.ma-panel .field-hint { color: var(--ma-muted); }
+.ma-scope, .ma-fields { display: grid; grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr); gap: 14px; align-items: center; }
+.ma-scope { padding: 10px 20px 14px; border-bottom: 1px solid var(--ma-line); }
+.ma-scope bdi { display: block; padding-top: 5px; font-weight: 650; }
+.ma-body { overflow-y: auto; overscroll-behavior: contain; max-height: clamp(200px, 100dvh - 280px, 660px); padding-block: 16px; }
+.ma-body h3 { font-size: 14px; font-weight: 630; letter-spacing: -.01em; }
+.ma-body p:not(.form-error,.ok-text) { color: var(--ma-muted); font-size: 13px; line-height: 1.5; }
+.ma-readiness { display: inline-block; margin-left: 8px; padding: 2px 7px; border-radius: 8px; background: #f0f4f3; color: var(--ma-muted); white-space: nowrap; font-size: 12px; font-weight: 550; }
+.ma-body h3 + p { margin-top: 4px; }
+.ma-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.ma-stack > *, .ma-agent > * { min-width: 0; }
+.ma-row, .ma-notice, .ma-warning { display: flex; align-items: center; gap: 10px; }
+.ma-warning { align-items: start; padding: 12px; border-radius: 10px; background: #fff7e8; color: #70521d; font-size: 13px; }
+.ma-warning .icon { margin-top: 2px; }
+.ma-list { list-style: none; padding: 0; margin: 0; border: 1px solid var(--ma-line); border-radius: 11px; overflow: hidden; }
+.ma-list li { display: flex; padding: 0 10px; align-items: center; gap: 13px; }
+.ma-list li + li { border-top: 1px solid var(--ma-line); }
+.ma-list li:hover { background: #f8fbfa; }
+.ma-agent { display: grid; grid-template-columns: auto minmax(0,1.25fr) minmax(0,1fr) auto; align-items: center; gap: 10px; flex: 1; min-width: 0; border: 0; background: transparent; text-align: start; padding: 13px 3px; }
+.ma-agent:focus-visible { outline-offset: -2px; }
+.ma-symbol { display: grid; place-items: center; width: 36px; height: 36px; color: #94426b; background: #f9edf3; border-radius: 11px; }
+.ma-symbol[data-id=books] { color: var(--accent); background: #e4f5ee; }
+.ma-symbol[data-id=ein] { color: #ad4a17; background: #fff0e4; }
+.ma-symbol[data-id=formation] { color: #6946b2; background: #f1eaff; }
+.ma-symbol[data-id=forms] { color: #2462b0; background: #eaf3ff; }
+.ma-copy strong { font-size: 14px; font-weight: 620; }
+.ma-copy em { display: inline-block; border-radius: 6px; background: #f8eff4; padding: 2px 6px; font-style: normal; color: #884167; font-size: 11px; margin-left: 6px; }
+.ma-copy small, .ma-source, .ma-switch small { display: block; color: var(--ma-muted); font-size: 12px; line-height: 1.45; }
+.ma-copy small, .ma-switch small { margin-top: 2px; }
+.ma-edit { display: flex; gap: 5px; color: var(--accent); font-size: 13px; font-weight: 550; align-items: center; }
+.ma-agent:hover .ma-edit { text-decoration: underline; }
+.ma-engine { padding: 13px; background: #f4f8f7; border-radius: 10px; gap: 10px; }
+.ma-permissions { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+.ma-switch { display: flex; align-items: center; gap: 9px; background: transparent; border: 0; min-height: 34px; padding: 0; text-align: left; font-size: 13px; font-weight: 570; }
+.ma-switch small { font-weight: 400; }
+.ma-switch i { position: relative; display: block; width: 34px; height: 20px; background: #7a8884; border-radius: 15px; flex: none; }
+.ma-switch i::after { content: ''; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff; top: 3px; left: 3px; }
+.ma-switch[aria-checked=true] i { background: var(--accent); }
+.ma-switch[aria-checked=true] i::after { left: 17px; }
+.ma-switch:disabled { opacity: .55; }
+.ma-compact { padding-inline: 4px; }
+.ma-permissions .ma-switch { padding: 10px; justify-content: space-between; border: 1px solid var(--ma-line); border-radius: 9px; }
+.ma-permissions .ma-switch[aria-checked=true] { border-color: #b8dbd2; }
+.ma-foot { border-top: 1px solid var(--ma-line); padding-block: 12px; }
+.ma-notice { flex-basis: 100%; font-size: 13px; color: var(--accent); }
+.ma-error { color: var(--red); }
+@media (max-width: 620px) {
+  .ma-scope, .ma-body, .ma-foot { padding-inline: 14px; }
+  .ma-body { max-height: clamp(200px, 100dvh - 320px, 620px); }
+  .ma-agent { grid-template-columns: auto minmax(0,1fr) auto; align-items: start; gap: 4px 9px; }
+  .ma-symbol { grid-row: span 2; width: 30px; height: 30px; border-radius: 9px; }
+  .ma-edit { grid-row: 1; grid-column: 3; font-size: 0; gap: 0; padding-top: 3px; }
+  .ma-source { grid-column: 2 / -1; color: var(--accent); }
+  .ma-list li { gap: 5px; }
+  .ma-list .ma-compact { min-height: 44px; }
+  .ma-readiness { display: block; margin: 3px 0 0; width: fit-content; }
+  .ma-fields, .ma-permissions { grid-template-columns: minmax(0,1fr); }
+  .ma-panel .btn { min-height: 38px; padding-inline: 9px; }
+  .ma-panel .field :is(input,select,textarea) { font-size: 16px; }
+  .ma-config { flex-wrap: wrap; }
+  .ma-config .btn { height: auto; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+  .ma-foot { gap: 6px; }
+  .ma-foot .danger-text span { display: none; }
+  .ma-panel .provider-body { grid-template-columns: minmax(0,1fr); }
+}
+/* Keep the login and its actions together when a table would scroll sideways. */
+@media (max-width: 720px) {
+  .access-page .access-table { display: block; }
+  .access-page .access-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .access-page .access-table tbody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .access-page .access-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 12px; gap: 9px; border: 1px solid var(--line); border-radius: 10px; }
+  .access-page .access-table td { padding: 0; min-width: 0; border: 0; grid-column: 1 / -1; overflow-wrap: anywhere; }
+  .access-page .access-table td:first-child { grid-column: 1; grid-row: 1; }
+  .access-page .access-table td:nth-child(4) { grid-column: 2; grid-row: 1; }
+  .access-page .access-table td:nth-child(2), .access-page .access-table td:nth-child(3) { font-size: 13px; }
+  .access-page .access-actions { border-top: 1px solid var(--line); padding-top: 10px; justify-content: start; }
+  .access-page .access-actions .btn { padding-inline: 9px; min-height: 34px; }
+  .access-page .access-actions .pop-anchor { margin-left: auto; }
+}

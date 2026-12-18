@@ -93,7 +93,7 @@ export function agentTools(options) {
   function add(name, description, input_schema, run) {
     // Unattended tasks cannot invoke interactive tools, even if a provider
     // asks to call a tool that was never advertised.
-    if (options.scheduled && !readable.has(name)) return;
+    if ((options.scheduled || options.web===false) && !readable.has(name)) return;
     actions.set(name, {schema:{name,description,input_schema},run});
   }
   if (books) for (const t of TOOLS.filter(t=>t.mode==='read' && readable.has(t.name))) {
@@ -109,7 +109,7 @@ export function agentTools(options) {
   }
   add('search_web','Research current public information. Provide a short public query with no client details.',object({query:str}),async input=>{
     const query = clean(input.query,500,'a search query');
-    const local = selection.provider === 'local';
+    const local = ['local','ollama'].includes(selection.provider);
     await approve('Search the web',local ? 'Exa Search' : selection.provider,{query});
     const result = local ? await searchExa(query,signal,recheck) : await searchProvider(options,query);
     recheck();

@@ -126,7 +126,11 @@ function publicUser(row, session = false) {
   const grants = access.prepare('SELECT business_id,tenant_key,permissions FROM grants WHERE user_id=? ORDER BY business_id').all(row.id)
     .filter(g => get('SELECT 1 AS found FROM businesses WHERE id=? AND tenant_key=?', g.business_id, g.tenant_key))
     .map(g => ({business_id:g.business_id, permissions:JSON.parse(g.permissions)}));
-  return {...info, grants, ai: row.role === 'client' ? clientAi.status(row.id) : null};
+  let ai = row.role === 'client' ? clientAi.status(row.id) : null;
+  if (session && ai && grants.length && grants.every(g=>g.permissions.includes('use_agents'))) {
+    ai = {remaining:ai.remaining,resetAt:ai.resetAt};
+  }
+  return {...info, grants, ai};
 }
 function tokenHash(req) {
   const pair = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(COOKIE + '='));
@@ -229,7 +233,7 @@ export function importHtpasswd(lines, owner, client) {
   }));
 }
 
-export function registerAuth(on) {
+export function registerAuth(on, onClientChange = () => {}) {
   const quiet = {quiet:true};
   on('GET', '/api/auth/session', c => ({user:c.user}), quiet);
   on('POST', '/api/auth/login', async c => {
@@ -310,6 +314,7 @@ export function registerAuth(on) {
         .run(name ?? found.username, hash ?? found.password_hash, hash !== undefined ? 1 : found.must_change_password,
           'active' in b ? Number(b.active) : found.active, id);
       if (hash !== undefined || b.active === false || (name && name !== found.username)) access.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+      onClientChange(id);
       const user = publicUser(usersById(id));
       return temporaryPassword ? {...user, temporaryPassword} : user;
     });
@@ -343,6 +348,8 @@ export function requirePermission(user, bid, permission) {
   if (!grant) refuse(404, 'Business not found.');
   if (permission && !grant.permissions.includes(permission)) refuse(403, 'Your accountant has not enabled this action for this business.');
 }
+const clientAgentActions = new Set(['/agents/send','/agents/decision','/agents/stop','/agents/save',
+  '/agents/threads/remove','/agents/routines/save','/agents/routines/toggle','/agents/routines/run','/agents/routines/remove']);
 const publicRoutes = new Set(['/api/auth/login','/api/auth/logout','/api/auth/session']);
 export function authorize(user, route, params) {
   if (publicRoutes.has(route.path)) return;
@@ -359,10 +366,13 @@ export function authorize(user, route, params) {
     requirePermission(user, bid);
     if (path === '/agents' || path.startsWith('/agents/')) {
       requirePermission(user, bid, 'use_agents');
-      if (!user.ai?.model && !hasPermission(user,bid,'use_grok') && !hasPermission(user,bid,'use_hermes')) refuse(403, 'Ask your accountant to choose an AI model or enable a remote computer.');
+      if ((route.method==='GET' && path==='/agents') || (route.method==='POST' && clientAgentActions.has(path))) return;
+      refuse(403, 'Only your accountant can configure agents.');
+    }
+    if ((path === '/client-ai' && route.method === 'GET') || (path === '/client-ai/messages' && route.method === 'POST')) {
+      if (hasPermission(user,bid,'use_agents')) refuse(403, 'Open Agents to use the assistants assigned to this business.');
       return;
     }
-    if ((path === '/client-ai' && route.method === 'GET') || (path === '/client-ai/messages' && route.method === 'POST')) return;
     if (route.method === 'GET' && read.has(path)) return;
     const permission = writes.get(route.method + ' ' + path);
     if (permission) return requirePermission(user, bid, permission);

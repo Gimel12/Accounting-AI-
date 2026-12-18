@@ -104,7 +104,7 @@ function App({ user, logout }) {
   const biz = businesses?.find((b) => b.id === bid);
   const grants = user.grants?.find(g => g.business_id === bid)?.permissions || [];
   const can = permission => accountant || grants.includes(permission);
-  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'agents' ? accountant || (can('use_agents') && (user.ai?.model || can('use_grok') || can('use_hermes'))) : name === 'client-ai' ? !accountant : accountant || !['settings', 'access'].includes(name));
+  const allowed = name => Object.hasOwn(PAGES, name) && (name === 'agents' ? can('use_agents') : name === 'client-ai' ? !accountant && !can('use_agents') : accountant || !['settings', 'access'].includes(name));
   const page = allowed(route.page) ? route.page : 'home';
 
   // A link can point at a business created in another tab: refresh the list once before giving up on it.
@@ -174,7 +174,7 @@ function App({ user, logout }) {
         ${allowed('agents') && html`<${NavItem} bid=${bid} page="agents" current=${page} icon="agents" label="Agents" />`}
         <${NavItem} bid=${bid} page="learn" current=${page} icon="learn" label="Learn" />
         <${NavItem} bid=${bid} page="review" current=${page} icon="inbox" label="Review" count=${biz.reviewCount} warn />
-        ${!accountant && user.ai?.model && html`<${NavItem} bid=${bid} page="client-ai" current=${page} icon="sparkle" label="Client AI" />`}
+        ${allowed('client-ai') && user.ai?.model && html`<${NavItem} bid=${bid} page="client-ai" current=${page} icon="sparkle" label="Client AI" />`}
         <div class="nav-label">Data</div>
         <${NavItem} bid=${bid} page="accounts" current=${page} icon="wallet" label="Accounts" />
         <${NavItem} bid=${bid} page="transactions" current=${page} icon="list" label="Transactions" />

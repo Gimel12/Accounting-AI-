@@ -43,10 +43,10 @@ export function Learn({ ctx, query }) {
           <h3 id="lesson-title">${lesson.title}</h3><p>${lesson.description}</p>
           ${ctx.bid && lesson.id === 'start' && html`<a class="learn-action" href=${href(ctx.bid,'home')}>Open Overview <span aria-hidden="true">→</span></a>`}
           ${ctx.bid && lesson.id === 'upload' && ctx.can('upload_documents') && html`<a class="learn-action" href=${href(ctx.bid,'documents')}>Open Documents <span aria-hidden="true">→</span></a>`}
-          ${ctx.bid && lesson.id === 'ask' && !ctx.accountant && ctx.user.ai?.model && html`<a class="learn-action" href=${href(ctx.bid,'client-ai')}>Open Client AI <span aria-hidden="true">→</span></a>`}
+          ${ctx.bid && lesson.id === 'ask' && !ctx.accountant && (ctx.can('use_agents') || ctx.user.ai?.model) && html`<a class="learn-action" href=${href(ctx.bid,ctx.can('use_agents')?'agents':'client-ai')}>Open ${ctx.can('use_agents')?'Agents':'Client AI'} <span aria-hidden="true">→</span></a>`}
           <details key=${lesson.id} class="lesson-transcript"><summary>Read the steps</summary><ol>${lesson.steps.map(step=>html`<li key=${step.title}><strong>${step.title}</strong><p>${step.narration}</p></li>`)}</ol></details>
           ${lesson.id === 'upload' && ctx?.bid && !ctx.can('upload_documents') && html`<p class="lesson-note">Ask your accountant for statement import access if you want to follow along.</p>`}
-          ${lesson.id === 'ask' && (ctx.accountant || !ctx.user?.ai?.model) && html`<p class="lesson-note">${ctx?.accountant ? 'This video shows the client view. For your accountant chat, open the assistant bubble at the bottom right.' : 'Ask your accountant to enable Client AI for your login if you want to follow along.'}</p>`}
+          ${lesson.id === 'ask' && (ctx.accountant || (!ctx.can('use_agents') && !ctx.user?.ai?.model)) && html`<p class="lesson-note">${ctx?.accountant ? 'This video shows the client view. For your accountant chat, open the assistant bubble at the bottom right.' : 'Ask your accountant to enable Client AI for your login if you want to follow along.'}</p>`}
         </div>
       </section>
       <section class="learn-library" aria-labelledby="learn-library-title">

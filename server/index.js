@@ -198,7 +198,7 @@ function businessSummary({tenant_key: _privateKey, ...b}) {
 }
 const theBusiness = (id) => get('SELECT * FROM businesses WHERE id=?', Number(id) || 0) || bad('Business not found', 404);
 
-registerAuth(on);
+registerAuth(on, uid => agentScheduler.pauseInvalid(uid));
 registerAiProviders(on, {requireClientAccount});
 registerClientChat({on, onB, today});
 const agentScheduler = registerAgents({on, onB, today, readBooks: async (context, path, {query = {}} = {}) => {

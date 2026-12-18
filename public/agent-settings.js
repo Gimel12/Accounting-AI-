@@ -15,7 +15,7 @@ function ClientModel({ data: { selection, remaining } }) {
       <div class="ags-quota">${remaining == null ? 'Unlimited messages' : remaining + (remaining === 1 ? ' message left today' : ' messages left today')}</div></div>`
       : html`<p>No model has been assigned to your login yet.</p>`}
     <p>Your accountant manages the model and daily allowance for your login.</p>
-    ${selection?.provider === 'local' && html`<p>Your local server processes messages. Approved web searches go to Exa.</p>`}
+    ${['local','ollama'].includes(selection?.provider) && html`<p>Your local server processes messages. Approved web searches go to Exa.</p>`}
   </div>`;
 }
 
@@ -24,12 +24,12 @@ function AccountantModel({ ctx, data, save, busy, refresh, close, clear }) {
   const [draft, setDraft] = useState(null);
   const modelField = useRef();
   const primary = p => p.id === 'openai' || p.id === 'anthropic';
-  const order = ['openai', 'anthropic', 'xai', 'local'];
+  const order = ['openai', 'anthropic', 'xai', 'ollama', 'local'];
   const providers = order.map(id => catalog.providers?.find(p => p.id === id)).filter(Boolean)
     .map(p=>({...p,models:p.models.filter(m=>m.agents!==false)}));
   const ready = p => p?.configured && p.models.length > 0;
   const preferred = draft || data.selection;
-  const selected = providers.find(p => p.id === preferred?.provider) || providers.find(p => primary(p) && ready(p));
+  const selected = providers.find(p => p.id === preferred?.provider) || providers.find(p => primary(p) && ready(p)) || providers.find(ready);
   const model = selected?.models.find(m => m.id === preferred?.model) || (selected?.models.length === 1 ? selected.models[0] : null);
   const current = !!model && selected.id === data.selection?.provider && model.id === data.selection.model;
   const change = (provider, model = '') => { clear(); setDraft({ provider, model }); };
@@ -72,7 +72,7 @@ function AccountantModel({ ctx, data, save, busy, refresh, close, clear }) {
     </div>` : html`<p>After you save a key, choose a model here.</p>`}
     ${selected && html`<div class="ags-row">
       <p class="grow">${!ready(selected) ? 'Connect this provider or refresh its models under Shared API keys.' :
-        selected.id === 'local' ? 'Your local server processes messages. Approved web searches go to Exa.' : 'This provider receives your messages and tool results. Usage charges may apply.'}</p>
+        ['local','ollama'].includes(selected.id) ? 'Your local server processes messages. Approved web searches go to Exa.' : 'This provider receives your messages and tool results. Usage charges may apply.'}</p>
       <button type="submit" class="btn primary" disabled=${busy || !model || current}>
         ${current && html`<${Icon} name="check" size=${15}/>`}${current ? 'In use' : busy ? 'Saving…' : 'Save model'}
       </button>

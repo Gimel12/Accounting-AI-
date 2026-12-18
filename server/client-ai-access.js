@@ -69,12 +69,14 @@ export function createClientAiAccess(db, atomic, currentTenantKey, clock = Date.
       .run(userId, next.provider, next.model, next.effort, next.dailyLimit);
   }
 
-  function reserve(userId, businessId, requestId) {
+  // Only Agents may pass a selection resolved from a saved accountant assignment.
+  function reserve(userId, businessId, requestId, assignedModel) {
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(requestId)) fail(400, 'Provide a valid message request ID.');
     return atomic(() => {
       const tenantKey = currentTenantKey(userId, businessId);
       if (!tenantKey) fail(403, 'You do not have AI access to this business.');
-      const config = settings.get(userId) || defaults;
+      const base = settings.get(userId) || defaults;
+      const config = assignedModel ? {...base,provider:assignedModel.provider,model:assignedModel.model,effort:assignedModel.effort} : base;
       if (!config.provider || !config.model) fail(403, 'Your accountant has not enabled AI for this login.');
       const previous = getRequest.get(userId, requestId);
       const now = clock();
@@ -103,7 +105,7 @@ export function createClientAiAccess(db, atomic, currentTenantKey, clock = Date.
     return atomic(() => {
       const row = getRequest.get(userId, requestId);
       if (row?.state !== 'pending' || row.lease_id !== leaseId || row.business_id !== businessId || row.expires <= clock()) return false;
-      if (row.revision !== settings.get(userId)?.revision || row.tenant_key !== currentTenantKey(userId, businessId)) return false;
+      if (row.revision !== (settings.get(userId) || defaults).revision || row.tenant_key !== currentTenantKey(userId, businessId)) return false;
       if (onFinish) {
         const result = onFinish(db);
         if (result && typeof result.then === 'function') throw new Error('A chat completion callback must be synchronous.');

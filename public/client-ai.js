@@ -92,7 +92,7 @@ export function ClientAi({ ctx }) {
         onInput=${e=>{setDraft(e.target.value);if(pending?.message!==e.target.value.trim())setPending(null);}}
         onKeyDown=${e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();send();}}}></textarea>
         <button type="submit" class="btn primary" disabled=${!draft.trim() || busy || exhausted || older}><${Icon} name="send" size=${14}/>${busy ? 'Sending…' : pending ? 'Retry question' : 'Send question'}</button></div>
-      <p class="ai-disclosure">${data.provider === 'local' ? 'Your question and a summary of this business’s books are processed on the local model server.' : `Your question and a summary of this business’s books are sent to ${providerNames[data.provider] || data.provider}.`} Your accountant can review this conversation.</p>
+      <p class="ai-disclosure">${['local','ollama'].includes(data.provider) ? 'Your question and a summary of this business’s books are processed on the local model server.' : `Your question and a summary of this business’s books are sent to ${providerNames[data.provider] || data.provider}.`} Your accountant can review this conversation.</p>
     </form>
   </section>`;
 }

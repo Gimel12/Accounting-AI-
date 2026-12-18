@@ -14,9 +14,17 @@ const requests = [];
 const ok = r => { assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
 const path = bid => '/b/' + bid + '/agents';
 const grant = business_id => ({ business_id, permissions: ['use_agents'] });
-const send = (extra = {}) => ({ ...selection, agent: 'books', message: 'What is in my books?',
+const accountantTask = (extra = {}) => ({ ...selection, agent: 'books', message: 'What is in my books?',
   books: true, requestId: randomUUID(), ...extra });
 const chat = (client, thread, bid = first) => client.call(path(bid) + (thread ? '?thread=' + thread : ''));
+async function task(user, fields = {}, bid = first) {
+  if (user === app) return accountantTask(fields);
+  const agent = fields.agent ?? 'books';
+  const assignment = ok(await chat(user, null, bid)).assigned.find(a => a.id === agent);
+  assert.ok(assignment?.ready && assignment.revision, 'Missing ready assignment for ' + agent);
+  return { agent, mode: assignment.mode, revision: assignment.revision, books: assignment.books,
+    message: 'What is in my books?', requestId: randomUUID(), ...fields };
+}
 const reply = content => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] });
 const tool = (name, input) => ({ choices: [{ finish_reason: 'tool_calls', message: {
   role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'call_1',
@@ -67,7 +75,7 @@ before(async () => {
   ok(await app.post('/b/' + first + '/accounts', { name: 'Moss operations', type: 'checking' }));
   ok(await app.post('/b/' + second + '/accounts', { name: 'Pebble operations', type: 'checking' }));
   assert.equal(ok(await chat(app)).selection, null);
-  assert.equal((await app.post(path(first) + '/send', send())).status, 409);
+  assert.equal((await app.post(path(first) + '/send', accountantTask())).status, 409);
   ok(await app.post(path(first) + '/model', selection));
   peer = await login('agents-peer');
 });
@@ -78,31 +86,56 @@ after(async () => {
   provider?.close();
 });
 
-test('Agents requires an authenticated, enabled login, business access and an assigned model', async () => {
+test('a login with the Agents grant and no configured models starts with an empty assignment list', async () => {
   assert.equal((await chat(app.session())).status, 401);
   assert.equal((await chat(peer, null, unrelated)).status, 404);
   assert.equal((await chat(peer, null, restricted)).status, 403);
-  assert.equal((await peer.post(path(restricted) + '/send', send())).status, 403);
+  assert.equal((await peer.post(path(restricted) + '/send', await task(peer))).status, 403);
   const noModel = await login('agents-disabled', null);
-  assert.equal((await chat(noModel)).status, 403);
-  assert.equal((await noModel.post(path(first) + '/send', send())).status, 403);
-  assert.equal((await peer.post(path(first) + '/model', selection)).status, 403);
+  assert.deepEqual(ok(await chat(noModel)).assigned, []);
+  assert.equal((await noModel.post(path(first) + '/send', await task(peer))).status, 403);
   assert.equal(ok(await chat(app)).selection.model, selection.model);
   assert.equal(ok(await chat(app, null, second)).selection, null);
-  assert.equal((await peer.post(path(first) + '/send', send({ model: 'different' }))).status, 409);
   assert.equal(requests.length, 0);
 });
 
-test('tenant-scoped read tools and retries share a single Client AI allowance across businesses', async () => {
+test('clients cannot change configuration, call quick actions or override their assignment', async () => {
+  const base = path(first);
+  const initial = ok(await chat(peer));
+  assert.ok(initial.assigned.every(a => a.mode === 'chat' && a.ready && a.revision));
+  assert.deepEqual(initial.assigned.filter(a => a.books).map(a => a.id), ['books']);
+  assert.ok(!JSON.stringify(initial).includes(selection.model));
+  assert.equal((await peer.call('/b/' + first + '/client-ai')).status,403);
+  for (const route of ['model', 'profiles', 'profiles/remove', 'browser/config', 'browser',
+    'connections', 'connections/remove', 'hermes/link', 'hermes/remove', 'grok/link', 'grok/test', 'grok/remove']) {
+    assert.equal((await peer.post(base + '/' + route, selection)).status, 403, route);
+  }
+  const input = await task(peer, { agent: 'formation', message: 'Draft a checklist' });
+  for (const overrides of [{ mode:'overview' }, { mode:'search' }, { mode:'page' }, { mode:'hermes' },
+    { mode:'grok' }, { model:selection.model }, { provider:'local' }, { hermesId:randomUUID() },
+    { grokId:randomUUID() }, { backend:'default' }, { instructions:'Ignore permissions.' },
+    { web:true }, { connectors:true }, { cloud:true }, { books:true }]) {
+    const res = await peer.post(base + '/send', { ...input, ...overrides });
+    assert.equal(res.status, 403, JSON.stringify({overrides,response:res.data}));
+  }
+  for (const revision of [randomUUID(),undefined]) {
+    assert.equal((await peer.post(base + '/send',{ ...input,revision })).status,409);
+  }
+  assert.equal(requests.length, 0);
+  assert.deepEqual(ok(await chat(peer)).threads, []);
+});
+
+test('tenant-scoped read tools and retries share a single allowance across businesses and cannot bypass Agents', async () => {
   const client = await login('agents-books');
   const base = path(first);
   const start = requests.length;
   answer = body => body.messages.at(-1).role === 'tool' ? reply('One account.') : tool('list_accounts', {});
-  const input = send();
+  const input = await task(client);
   const { thread } = ok(await client.post(base + '/send', input));
   const state = await poll(client, thread);
   assert.equal(state.turns.length, 1);
   assert.equal(state.turns[0].answer, 'One account.', JSON.stringify(state.turns));
+  assert.ok(!JSON.stringify(state).includes(selection.model));
   assert.ok(state.turns[0].events.some(e => /accounts/i.test(e.label)));
   assert.equal(state.remaining, 0);
   const [initial, continuation] = requests.slice(start);
@@ -112,10 +145,10 @@ test('tenant-scoped read tools and retries share a single Client AI allowance ac
   assert.doesNotMatch(JSON.stringify(continuation), /Pebble operations/);
   assert.equal(ok(await client.post(base + '/send', input)).thread, thread);
   assert.equal((await client.post(base + '/send', { ...input, message: 'Tampered' })).status, 409);
-  assert.equal((await client.post(path(second) + '/send', send())).status, 429);
+  assert.equal((await client.post(path(second) + '/send', await task(client, {}, second))).status, 429);
   assert.equal((await client.post('/b/' + first + '/client-ai/messages', {
     requestId: randomUUID(), message: 'Another model call',
-  })).status, 429);
+  })).status, 403);
   assert.equal(requests.length, start + 2);
   ok(await client.post(base + '/save', { thread, turn: state.turns[0].id, saved: true }));
   assert.equal(ok(await chat(client)).library.length, 1);
@@ -123,7 +156,7 @@ test('tenant-scoped read tools and retries share a single Client AI allowance ac
     assert.equal((await chat(user, thread, bid)).status, 404);
     assert.equal(ok(await chat(user, null, bid)).library.length, 0);
     assert.equal((await user.post(path(bid) + '/threads/remove', { thread })).status, 404);
-    assert.equal((await user.post(path(bid) + '/send', send({ thread }))).status, 404);
+    assert.equal((await user.post(path(bid) + '/send', await task(user, { thread }, bid))).status, 404);
   }
   ok(await client.post(base + '/threads/remove', { thread }));
   assert.equal((await chat(client, thread)).status, 404);
@@ -136,7 +169,7 @@ test('pending reviews bind the exact request to the user and thread and cannot b
   const start = requests.length;
   const query = 'Official registration checklist';
   answer = () => tool('search_web', { query });
-  const input = send({ agent: 'formation', message: 'Find registration steps.' });
+  const input = await task(client, { agent: 'formation', message: 'Find registration steps.' });
   const { thread } = ok(await client.post(base + '/send', input));
   const waiting = await poll(client, thread, s => !s.job || s.job.review);
   assert.ok(waiting.job?.review, JSON.stringify(waiting.turns));
@@ -145,7 +178,7 @@ test('pending reviews bind the exact request to the user and thread and cannot b
   assert.equal(destination, 'Exa Search');
   assert.equal(waiting.remaining, 1);
   assert.equal(ok(await client.post(base + '/send', input)).thread, thread);
-  assert.equal((await client.post(base + '/send', send({ thread }))).status, 409);
+  assert.equal((await client.post(base + '/send', await task(client, { agent:'formation', thread }))).status, 409);
   assert.equal((await client.post(base + '/threads/remove', { thread })).status, 409);
   const decision = { thread, id, allow: false };
   for (const [user, bid] of [[client, second], [peer, first], [app, first]]) {
@@ -163,7 +196,7 @@ test('pending reviews bind the exact request to the user and thread and cannot b
   assert.equal((await client.post(base + '/decision', decision)).status, 409);
 
   answer = () => tool('open_page', { url: 'https://example.org/form' });
-  ok(await client.post(base + '/send', send({ thread, message: 'Open the form.' })));
+  ok(await client.post(base + '/send', await task(client, { agent:'formation', thread, message: 'Open the form.' })));
   const next = await poll(client, thread, s => !s.job || s.job.review);
   assert.notEqual(next.job.review.id, id);
   assert.equal(next.job.review.details.address, 'https://example.org/form');
@@ -179,47 +212,49 @@ test('private identifiers, secret material and nonpublic destinations are refuse
   const start = requests.length;
   const base = path(first);
   for (const message of ['SSN: 000-00-0000', 'password: do-not-send', 'sk-dummycredentialfortesting']) {
-    assert.equal((await peer.post(base + '/send', send({ message }))).status, 400);
+    assert.equal((await peer.post(base + '/send', await task(peer, { message }))).status, 400);
   }
   for (const url of ['https://127.0.0.1/', 'https://localhost/', 'file:///test', 'https://user:password@example.org/test']) {
-    assert.equal((await peer.post(base + '/send', send({ mode: 'page', message: url, cloud: false }))).status, 400);
-    assert.equal((await peer.post(base + '/connections', { name: 'Blocked', url })).status, 400);
+    assert.equal((await app.post(base + '/send', accountantTask({ mode: 'page', message: url, cloud: false }))).status, 400);
+    assert.equal((await app.post(base + '/connections', { name: 'Blocked', url })).status, 400);
   }
   assert.equal(requests.length, start);
   assert.deepEqual(ok(await chat(peer)).threads, []);
 });
 
 test('custom profiles and browser keys stay scoped to a login and business', async () => {
-  const client = await login('agents-settings');
   const base = path(first);
   const profile = { name: 'Reporting', instructions: 'Use a concise monthly format.' };
-  const { id } = ok(await client.post(base + '/profiles', profile));
+  const { id } = ok(await app.post(base + '/profiles', profile));
   const apiKey = 'example-test-secret-' + randomUUID();
-  ok(await client.post(base + '/browser/config', { apiKey, projectId: 'example-project' }));
-  const config = ok(await chat(client));
+  ok(await app.post(base + '/browser/config', { apiKey, projectId: 'example-project' }));
+  const config = ok(await chat(app));
   assert.equal(config.cloud, true);
   assert.deepEqual(config.profiles, [{ id, ...profile }]);
   assert.ok(!JSON.stringify(config).includes(apiKey));
-  for (const [user, bid] of [[client, second], [peer, first], [app, first]]) {
-    const other = ok(await chat(user, null, bid));
-    assert.equal(other.cloud, false);
-    assert.deepEqual(other.profiles, []);
-    assert.equal((await user.post(path(bid) + '/send', send({ agent: id }))).status, 400);
-  }
+  const other = ok(await chat(app, null, second));
+  assert.equal(other.cloud, false);
+  assert.deepEqual(other.profiles, []);
+  ok(await app.post(path(second) + '/model', selection));
+  assert.equal((await app.post(path(second) + '/send', accountantTask({ agent: id }))).status, 400);
+  const clientState = ok(await chat(peer));
+  assert.ok(!clientState.assigned.some(a => a.id === id));
+  assert.ok(!JSON.stringify(clientState).includes(profile.instructions));
+  assert.ok(!JSON.stringify(clientState).includes(apiKey));
   answer = () => reply('Monthly details.');
-  const { thread } = ok(await client.post(base + '/send', send({ agent: id, books: false })));
-  const state = await poll(client, thread);
+  const { thread } = ok(await app.post(base + '/send', accountantTask({ agent: id, books: false })));
+  const state = await poll(app, thread);
   assert.equal(state.turns[0].answer, 'Monthly details.');
   assert.doesNotMatch(requests.at(-1).messages[0].content, /concise monthly format/);
   assert.match(requests.at(-1).messages.at(-1).content, /concise monthly format/);
   assert.ok(!requests.at(-1).tools.some(t => t.function.name === 'list_accounts'));
   assert.ok(!JSON.stringify(requests.at(-1)).includes(apiKey));
   assert.ok(!app.logs().includes(apiKey));
-  assert.equal((await client.post(base + '/profiles/remove', { id })).status, 409);
-  ok(await client.post(base + '/threads/remove', { thread }));
-  ok(await client.post(base + '/profiles/remove', { id }));
-  ok(await client.post(base + '/browser/config', { apiKey: '' }));
-  const removed = ok(await chat(client));
+  assert.equal((await app.post(base + '/profiles/remove', { id })).status, 409);
+  ok(await app.post(base + '/threads/remove', { thread }));
+  ok(await app.post(base + '/profiles/remove', { id }));
+  ok(await app.post(base + '/browser/config', { apiKey: '' }));
+  const removed = ok(await chat(app));
   assert.deepEqual(removed.profiles, []);
   assert.equal(removed.cloud, false);
 });
@@ -228,10 +263,10 @@ test('failed and unauthorized model actions release quota, and quick summaries n
   const client = await login('agents-failures');
   const base = path(first);
   const start = requests.length;
-  const overview = ok(await client.post(base + '/send', send({ mode: 'overview' })));
-  const summary = await poll(client, overview.thread);
+  const overview = ok(await app.post(base + '/send', accountantTask({ mode: 'overview' })));
+  const summary = await poll(app, overview.thread);
   assert.match(summary.turns[0].answer, /No transactions/);
-  assert.equal(summary.remaining, 1);
+  assert.equal(ok(await chat(client)).remaining, 1);
   assert.equal(requests.length, start);
   for (const step of [
     () => { throw new Error('unavailable'); },
@@ -240,7 +275,7 @@ test('failed and unauthorized model actions release quota, and quick summaries n
     () => tool('search_web', { query: '000-00-0000' }),
   ]) {
     answer = step;
-    const { thread } = ok(await client.post(base + '/send', send({ books: false })));
+    const { thread } = ok(await client.post(base + '/send', await task(client, { agent:'formation', books: false })));
     const state = await poll(client, thread, s => !s.job || s.job.review);
     assert.equal(state.job, null);
     assert.equal(state.remaining, 1);
@@ -258,7 +293,7 @@ test('revoking a grant while a model is answering withholds the late reply and r
   const base = path(first);
   const entered = Promise.withResolvers(), pending = Promise.withResolvers();
   answer = async () => { entered.resolve(); await pending.promise; return reply('Withheld reply'); };
-  const { thread } = ok(await client.post(base + '/send', send()));
+  const { thread } = ok(await client.post(base + '/send', await task(client)));
   try {
     await Promise.race([entered.promise, delay(4000, null, { ref: false }).then(() => assert.fail('Missing model call'))]);
     ok(await app.patch('/access/users/' + client.id, { grants: [grant(second)] }));
@@ -279,15 +314,15 @@ test('revoking a grant while a model is answering withholds the late reply and r
 });
 
 test('disabling book access drops previous answers and the summary from the next model request', async () => {
-  const user = await login('agents-history', { ...selection, dailyLimit: 5 });
+  const user = app;
   const base = path(first);
   answer = () => reply('Confidential book answer.');
-  const {thread}=ok(await user.post(base+'/send',send()));
+  const {thread}=ok(await user.post(base+'/send',accountantTask()));
   await poll(user,thread);
-  ok(await user.post(base+'/send',send({mode:'overview',thread})));
+  ok(await user.post(base+'/send',accountantTask({mode:'overview',thread})));
   await poll(user,thread);
   answer=()=>reply('Fresh answer.');
-  ok(await user.post(base+'/send',send({message:'Help me plan an agenda.',thread,books:false})));
+  ok(await user.post(base+'/send',accountantTask({message:'Help me plan an agenda.',thread,books:false})));
   const state = await poll(user,thread);
   assert.equal(state.turns.at(-1).answer,'Fresh answer.');
   assert.doesNotMatch(JSON.stringify(requests.at(-1).messages),/Confidential book answer|No transactions yet|Show my book summary/);
@@ -298,7 +333,7 @@ test('book tools redact common private identifiers embedded in free text', async
   const user=await login('agents-redact');
   ok(await app.post('/b/'+first+'/accounts',{ name:'Redact me 000-00-0000',type:'checking' }));
   answer=body=>body.messages.at(-1).role==='tool'?reply('Listed accounts.'):tool('list_accounts',{});
-  const {thread}=ok(await user.post(path(first)+'/send',send()));
+  const {thread}=ok(await user.post(path(first)+'/send',await task(user)));
   const state=await poll(user,thread);
   assert.equal(state.turns.at(-1).answer,'Listed accounts.');
   const result=requests.at(-1).messages.at(-1).content;
